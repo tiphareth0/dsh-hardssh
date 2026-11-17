@@ -129,6 +129,14 @@ export interface Config {
    * when many hosts must not stay connected.
    */
   idleTimeoutMs: number
+  /**
+   * Budget for opening one SFTP subsystem channel (default 30s).
+   *
+   * A busy lab/NFS-backed host can take longer than the old 15s to spawn
+   * sftp-server; the failure surfaced as
+   * SFTP subsystem open timed out after 15000ms and killed the whole run.
+   */
+  sftpOpenTimeoutMs: number
 }
 
 export const Config: z<Config> = z.object({
@@ -142,6 +150,8 @@ export const Config: z<Config> = z.object({
   probeTimeoutMs: z.number().default(20_000),
   /** Close an idle pooled connection after this many ms; 0 = keep it open. */
   idleTimeoutMs: z.number().default(0),
+  /** Budget for opening one SFTP subsystem channel (5s–2min). */
+  sftpOpenTimeoutMs: z.number().default(30_000),
 })
 
 /**
@@ -171,18 +181,30 @@ const TIMEOUT_CEILING_MS = 10 * 60_000
  * @param config - the plugin config slice (any shape; unvalidated input).
  * @returns the effective handshake and probe budgets in milliseconds.
  */
-export function resolveConnectionTimeouts(config?: { connectTimeoutMs?: unknown; probeTimeoutMs?: unknown }): {
+export function resolveConnectionTimeouts(config?: { connectTimeoutMs?: unknown; probeTimeoutMs?: unknown; sftpOpenTimeoutMs?: unknown }): {
   connectTimeoutMs: number
   probeTimeoutMs: number
+  sftpOpenTimeoutMs: number
 } {
-  const clamp = (value: unknown, fallback: number): number => {
-    if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
-    return Math.min(Math.max(Math.trunc(value), TIMEOUT_FLOOR_MS), TIMEOUT_CEILING_MS)
-  }
   return {
-    connectTimeoutMs: clamp(config?.connectTimeoutMs, 30_000),
-    probeTimeoutMs: clamp(config?.probeTimeoutMs, 20_000),
+    connectTimeoutMs: clampTimeout(config?.connectTimeoutMs, 30_000, TIMEOUT_FLOOR_MS, TIMEOUT_CEILING_MS),
+    probeTimeoutMs: clampTimeout(config?.probeTimeoutMs, 20_000, TIMEOUT_FLOOR_MS, TIMEOUT_CEILING_MS),
+    // A busy lab/NFS-backed host can take longer than 15s to spawn sftp-server.
+    sftpOpenTimeoutMs: clampTimeout(config?.sftpOpenTimeoutMs, 30_000, 5_000, 120_000),
   }
+}
+
+/**
+ * Clamp one millisecond budget.
+ * @param value - the configured value (unvalidated).
+ * @param fallback - used for non-numbers / NaN.
+ * @param floor - smallest accepted value.
+ * @param ceiling - largest accepted value.
+ * @returns the effective budget.
+ */
+function clampTimeout(value: unknown, fallback: number, floor: number, ceiling: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  return Math.min(Math.max(Math.trunc(value), floor), ceiling)
 }
 
 /** Idle-close bounds: 1 min … 24 h; `0` keeps a connection open. */
@@ -571,6 +593,7 @@ export function apply(ctx: Context, config?: Config): void {
     connectTimeoutMs: resolved.connectTimeoutMs,
     probeTimeoutMs: resolved.probeTimeoutMs,
     idleTimeoutMs: resolved.idleTimeoutMs,
+    sftpOpenTimeoutMs: resolved.sftpOpenTimeoutMs,
   }, {
     knownHosts,
     resolveSecrets: (entry) => secureHosts.resolveAuth(entry),

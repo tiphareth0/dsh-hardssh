@@ -281,6 +281,7 @@ npm package page: https://www.npmjs.com/package/@tiphareth/dsh-hardssh
 | `connectTimeoutMs` | number | `30000` | Total budget for the SSH handshake/connect phase in milliseconds. A first connection to a far host (DNS + TCP + KEX + auth + ProxyJump) can easily exceed the old 15s and surface as a spurious "timed out on first connect"; raise it for slow links. Clamped to 5s–10min. |
 | `probeTimeoutMs` | number | `20000` | Connectivity-probe (`true`) budget in milliseconds, used by the GUI connection gate and `POST /api/dsh-ssh/test`. On a high-latency host this step decides whether the workspace is usable. Clamped to 5s–10min. |
 | `idleTimeoutMs` | number | `0` | Retire a pooled connection after this many idle milliseconds. **`0` = never (default)**: keepalive pings hold the transport, and retiring it discards the in-memory session password — after a period of inactivity the next run then fails with `NeedsPasswordError` (and swallows the message being sent). A positive value is clamped to 1 min–24 h; non-positive or `NaN` means "never". |
+| `sftpOpenTimeoutMs` | number | `30000` | Budget for opening one SFTP subsystem channel (ms). A busy lab / NFS-backed host can take longer than the old 15s to spawn `sftp-server`, surfacing as `SFTP subsystem open timed out after 15000ms` and failing the whole run; default 30s, tunable per deployment (clamped 5s–120s). Reads already allow one replay. |
 
 Example (`cordis.patch.yml`):
 

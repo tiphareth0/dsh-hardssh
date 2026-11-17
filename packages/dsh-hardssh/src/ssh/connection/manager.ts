@@ -127,7 +127,7 @@ export const DEFAULTS: Required<Omit<EngineOptions, 'hostKeyAlgorithms'>> & Pick
   defaultExecTimeoutMs: 60_000,
   defaultMaxWorkers: 8,
   sftpConcurrency: 8,
-  sftpOpenTimeoutMs: 15_000,
+  sftpOpenTimeoutMs: 30_000,
   sftpOperationTimeoutMs: 15_000,
   sftpReadTimeoutMs: 60_000,
   maxReadFileBytes: 32 * 1024 * 1024,

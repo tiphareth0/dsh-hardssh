@@ -189,6 +189,7 @@ NPM 包页面：https://www.npmjs.com/package/@tiphareth/dsh-hardssh
 | `connectTimeoutMs` | number | `30000` | SSH 握手/连接阶段的总预算（毫秒）。首次连接远端（DNS + TCP + KEX + 认证 + ProxyJump）很容易超过旧的 15s，表现为「首次连接超时」；调大可适配慢链路。范围钳制在 5s–10min。 |
 | `probeTimeoutMs` | number | `20000` | 连通性探针（`true`）预算（毫秒）：GUI 的连接闸门与 `POST /api/dsh-ssh/test` 用它。高延迟主机上这一步决定工作区是否可用。范围钳制在 5s–10min。 |
 | `idleTimeoutMs` | number | `0` | 连接空闲多久后回收（毫秒）。**`0` = 永不回收（默认）**：keepalive 每 15s 维持链路，而回收连接会丢弃内存里的会话密码，导致久不操作后的下一次运行报 `NeedsPasswordError`（还会吞掉当时发出的消息）。设为正值时钳制在 1min–24h；非正数/`NaN` 一律按“永不”处理。 |
+| `sftpOpenTimeoutMs` | number | `30000` | 打开一条 SFTP 子系统通道的预算（毫秒）。繁忙的实验室 / NFS/GPFS 主机启动 `sftp-server` 可能超过旧的 15s，报 `SFTP subsystem open timed out after 15000ms` 并让整轮运行失败；现在默认 30s，可按主机调大（钳制 5s–120s）。读操作本来就允许一次重放。 |
 
 示例（`cordis.patch.yml`）：
 
