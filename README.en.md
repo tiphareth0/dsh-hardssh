@@ -1,13 +1,13 @@
 # dsh-hardssh
 
-[![version](https://img.shields.io/badge/version-0.2.9-4D6BFE)](CHANGELOG.md)
-[![dsh](https://img.shields.io/badge/dsh-0.1.5%20~%200.2.1-7a3ef3)](https://github.com/deepseek-ai/deepseek-harness)
+[![version](https://img.shields.io/badge/version-0.2.10-4D6BFE)](CHANGELOG.md)
+[![dsh](https://img.shields.io/badge/dsh-0.3.0--rc.4-7a3ef3)](https://github.com/deepseek-ai/deepseek-harness)
 [![license](https://img.shields.io/badge/license-BSD--3--Clause-blue)](LICENSE)
 [![dsh-plugin](https://img.shields.io/badge/topic-dsh--plugin-7a3ef3)](https://github.com/topics/dsh-plugin)
 
 **English** · [中文](./README.md)
 
-**SSH workspace + SSH operations plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH).** Supports DSH **0.1.5 – 0.2.1**, **including the official Desktop (Electron) app**.
+**SSH workspace + SSH operations plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH).** Supports DSH **0.3.0-rc.4**, **including the official Desktop (Electron) app**.
 
 Turn any directory on a server into an **SSH workspace**: once bound, file I/O and
 command execution in that session run **transparently on the remote host** — you and
@@ -195,10 +195,10 @@ to `dsh.profile.bundles`, then restart `dsh`.
 
 ### Desktop (Electron) dsh
 
-The official Desktop app **loads this plugin fine** (verified on 0.2.1-rc.5: plugin
-activation, the `/api/dsh-ssh/*` and `/api/dsh-hardssh/*` routes, and workspace
-registration into the official `ctx.workspace` all work). Its profile has two special
-rules, so the install path differs:
+The **0.3.0-rc.4** runtime bundled with the Desktop app was cold-start verified in an
+isolated Web instance: plugin activation, the `/api/dsh-ssh/*` and `/api/dsh-hardssh/*`
+routes, and workspace registration into the official `ctx.workspace` all work. The
+Desktop profile has two special rules, so the install path differs:
 
 1. **An ordinary CLI cannot manage the Desktop's `desktop` profile** — the command is
    rejected outright:
@@ -227,8 +227,11 @@ rules, so the install path differs:
    inside the app takes the "restart required" branch and no longer triggers the defect.
 
 > Known boundary: the Desktop's bundled dsh is the core version baked into the app
-> (verified `0.2.1-rc.5`; the app's own release decides). The declared peer range puts
-> no upper bound on 0.2.x, so later 0.2.x builds load as well.
+> (verified `0.3.0-rc.4`; the app's own release decides). Enabling in-app without
+> restarting the Desktop process fails because the existing `fs` / `subprocess`
+> services are already registered (see rule 2); use the cold-start path. The plugin
+> declares `engines.dsh: >=0.3.0-rc.4 <0.4.0-0`, so newer 0.4/1.x builds are not
+> automatically claimed as compatible.
 
 npm package page: https://www.npmjs.com/package/@tiphareth/dsh-hardssh
 
@@ -240,12 +243,10 @@ npm package page: https://www.npmjs.com/package/@tiphareth/dsh-hardssh
 
 | Plugin | Verified DSH | Node | Remote hosts |
 |---|---|---|---|
-| `0.2.7` (current) | **`0.2.1-rc.5` / `0.2.0-rc.2` (verified on the Desktop/Electron app)** + `>=0.1.5-rc.1 <0.1.7 \|\| >=0.1.6-alpha.1` (four 0.1.x matrix lines green: `0.1.5-rc.1`, `0.1.5-rc.2`, `0.1.6-alpha.1`, `0.1.6-alpha.2`) | `^22.19.0 \|\| >=24.0.0` | POSIX (verified with a GNU userland: CentOS/RHEL; BSD/BusyBox hosts without the GNU flags fall back to SFTP — limited but usable) |
-| `0.2.5` – `0.2.6-alpha` | `>=0.1.5-rc.1 <0.1.7 \|\| >=0.1.6-alpha.1` (the same four lines) | same | same |
+| `0.2.10` (current) | **`0.3.0-rc.4` (cold-start verified in an isolated Web instance using the Desktop-bundled runtime)**; `engines.dsh: >=0.3.0-rc.4 <0.4.0-0`, and the type/test matrix uses `compat/dsh-0.3.0-rc.4.json` (the complete 0.3.0-rc.4 component line) | `^24.22.3 \|\| >=26.13.1` | POSIX (verified with a GNU userland: CentOS/RHEL; BSD/BusyBox hosts without the GNU flags fall back to SFTP — limited but usable) |
+| `0.2.5` – `0.2.9` (historical) | Targets DSH `0.1.5` – `0.2.x`; **not compatible with the 0.3.0 line** (missing the new `FileSystem` write members, still uses removed `ctx.root` and old settings events/client types) | `^22.19.0 \|\| >=24.0.0` | same |
 
-> About the 0.2.x line: the host half (plugin activation, routes, workspace registration into the official `ctx.workspace`) was verified on the **Desktop app running dsh 0.2.1-rc.5 and 0.2.0-rc.2**, and the client session-follow was ported to the 0.2.x session API (`retainedBy.mainView`). The four 0.1.x lines are covered by the `compat/dsh-*.json` sets and the CI matrix; **a 0.2.x compat set is not in the matrix yet** (see the rules in `compat/README.md`).
-
-> The earlier `0.1.5-alpha.1` is **not** supported: `dsh-client-ui-slots@0.1.5-alpha.1` declares no `main` slot, so the workspace panel has nowhere to mount (the matrix fails typecheck). See `compat/README.md`.
+> The `0.2.10` adaptation for 0.3 includes the new `FileSystem` members (`patchText` / `deleteFile` / `moveFile`, implemented on both the SSH backend and the switching facade), `ctx[Context.root]` plus `settings/document-updated` / `settings.describe()`, React 19 client types and `createRoot`, and removal of the `@deepseek-ai/dsh-client-runtime` type dependency. The old 0.1.x compatibility sets were removed with the baseline move; see `compat/README.md`.
 
 - **Core contract**: the runtime exports the plugin actually uses (`FileSystem`/`FsError`/`SubprocessRuntime`/`SandboxedFileSystem`/`defineTool`, …) are listed in `src/runtime/compat-contract.ts` and imported individually by a test; `peerDependencies` no longer use an unbounded `"*"`.
 - **Optional integrations** (`settings` / `systemPrompt` / `webServer` / client slots) degrade instead of failing: the plugin loads and only the corresponding surface is missing.

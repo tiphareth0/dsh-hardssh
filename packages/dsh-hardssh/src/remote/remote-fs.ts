@@ -17,15 +17,18 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SshEngine } from '../ssh/engine.ts'
 import { FileSystem, FsError, FsTargetKey, FsVersion } from '@deepseek-ai/dsh-fs'
 import type {
+  FsDeleteOutcome,
   FsDirEntry,
   FsEditOutcome,
   FsEditRequest,
   FsInfo,
+  FsMoveOutcome,
   FsPathInfo,
   FsTarget,
   FsWriteIntent,
   FsWriteOutcome,
 } from '@deepseek-ai/dsh-fs'
+import { applyHunks, type PatchHunk } from '@deepseek-ai/dsh-fs-patch'
 import type { WorkspaceState } from '../protocol.ts'
 import { quoteShellArg } from './environment.ts'
 
@@ -474,6 +477,171 @@ export class SshFileSystem extends FileSystem {
       const version = await this.writeAtomic(target, storage, existing, false, signal)
       return { version, before, after }
     })
+  }
+
+  /**
+   * Apply parsed patch hunks to the LF-normalized remote text. DSH 0.3.0
+   * added this abstract member to FileSystem; the matcher is the harness's
+   * own pure `applyHunks` from `@deepseek-ai/dsh-fs-patch`, so remote apply_patch
+   * behaves exactly like the local backend (whitespace/punctuation passes and
+   * EOF anchoring included). Publication still goes through the same atomic
+   * staged write and per-target lock as literal edits.
+   */
+  override async patchText(
+    target: FsTarget,
+    hunks: readonly PatchHunk[],
+    expected?: { version: ReturnType<typeof FsVersion> },
+    signal?: AbortSignal,
+  ): Promise<FsEditOutcome> {
+    target = await this.canonicalTarget(target, signal)
+    const targetPath = this.processPath(target)
+    return this.withLock(targetPath, async () => {
+      const existing = await this.probe(String(target.targetKey), target.displayPath, signal)
+      if (existing === undefined) {
+        throw new FsError(`cannot patch "${target.displayPath}": file changed since it was read`, 'FS_STALE_VERSION')
+      }
+      if (!existing.isFile()) {
+        throw new FsError(`cannot patch "${target.displayPath}": not a regular file`, 'FS_NOT_REGULAR_FILE')
+      }
+      if (expected !== undefined && entryVersion(existing, String(target.targetKey)) !== expected.version) {
+        throw new FsError(`cannot patch "${target.displayPath}": file changed since it was read`, 'FS_STALE_VERSION')
+      }
+      const raw = await this.readForEdit(target, signal)
+      const before = normalizeLineEndings(raw)
+      const applied = applyHunks(before, hunks)
+      if (!applied.ok) {
+        const failure = applied.failure
+        throw new FsError(
+          `cannot patch "${target.displayPath}": hunk at line ${failure.hunkLineNumber} did not match (${failure.stage})`,
+          'FS_PATCH_MISMATCH',
+        )
+      }
+      const storage = restoreLineEndings(applied.after, detectsCrlf(raw))
+      const version = await this.writeAtomic(target, storage, existing, false, signal)
+      return { version, before, after: applied.after }
+    })
+  }
+
+  /**
+   * Remove one regular remote file after the same existence/regular-file/
+   * version checks as a guarded edit. `before` is a bounded LF diff basis;
+   * binary or over-limit files still delete and report `null`.
+   */
+  override async deleteFile(
+    target: FsTarget,
+    expected?: { version: ReturnType<typeof FsVersion> },
+    signal?: AbortSignal,
+  ): Promise<FsDeleteOutcome> {
+    target = await this.canonicalTarget(target, signal)
+    const targetPath = this.processPath(target)
+    return this.withLock(targetPath, async () => {
+      const existing = await this.probe(String(target.targetKey), target.displayPath, signal)
+      if (existing === undefined) {
+        throw new FsError(`cannot delete "${target.displayPath}": file changed since it was read`, 'FS_STALE_VERSION')
+      }
+      if (!existing.isFile()) {
+        throw new FsError(`cannot delete "${target.displayPath}": not a regular file`, 'FS_NOT_REGULAR_FILE')
+      }
+      if (expected !== undefined && entryVersion(existing, String(target.targetKey)) !== expected.version) {
+        throw new FsError(`cannot delete "${target.displayPath}": file changed since it was read`, 'FS_STALE_VERSION')
+      }
+      const before = await this.readForDiff(target, signal)
+      assertNotAborted(signal, 'delete')
+      const { alias } = this.current()
+      try {
+        await this.engine.rm(alias, targetPath, false, signal)
+      } catch (error: unknown) {
+        throw mapError(error, 'delete', target.displayPath, signal)
+      }
+      return { before }
+    })
+  }
+
+  /**
+   * Publish the source (optionally patched) at the destination, then remove
+   * the source. Both target paths are locked in canonical order. Destination
+   * publication and source removal are separate outcomes: if the source
+   * cannot be removed after publication, the destination stays and the
+   * outcome reports `sourceDeleted: false` with the source failure.
+   */
+  override async moveFile(
+    source: FsTarget,
+    destination: FsTarget,
+    options: {
+      hunks?: readonly PatchHunk[]
+      expectedSource?: { version: ReturnType<typeof FsVersion> }
+      expectedDestination?: FsWriteIntent
+    },
+    signal?: AbortSignal,
+  ): Promise<FsMoveOutcome> {
+    const src = await this.canonicalTarget(source, signal)
+    const dst = await this.canonicalTarget(destination, signal)
+    const srcKey = String(src.targetKey)
+    const dstKey = String(dst.targetKey)
+    if (srcKey === dstKey) throw new FsError(`cannot move "${source.displayPath}" to itself`, 'FS_SAME_TARGET')
+    const srcPath = this.processPath(src)
+    const dstPath = this.processPath(dst)
+    const [first, second] = srcPath < dstPath ? [srcPath, dstPath] : [dstPath, srcPath]
+    return this.withLock(first, () => this.withLock(second, async () => {
+      assertNotAborted(signal, 'move')
+      const srcExisting = await this.probe(srcKey, src.displayPath, signal)
+      if (srcExisting === undefined) {
+        throw new FsError(`cannot move "${source.displayPath}": file changed since it was read`, 'FS_STALE_VERSION')
+      }
+      if (!srcExisting.isFile()) {
+        throw new FsError(`cannot move "${source.displayPath}": not a regular file`, 'FS_NOT_REGULAR_FILE')
+      }
+      if (options.expectedSource !== undefined && entryVersion(srcExisting, srcKey) !== options.expectedSource.version) {
+        throw new FsError(`cannot move "${source.displayPath}": file changed since it was read`, 'FS_STALE_VERSION')
+      }
+      const sourceBefore = await this.readForDiff(src, signal)
+      const raw = await this.readForEdit(src, signal)
+      const sourceText = normalizeLineEndings(raw)
+      let after = sourceText
+      if (options.hunks !== undefined && options.hunks.length > 0) {
+        const applied = applyHunks(sourceText, options.hunks)
+        if (!applied.ok) {
+          throw new FsError(
+            `cannot patch "${source.displayPath}": hunk at line ${applied.failure.hunkLineNumber} did not match (${applied.failure.stage})`,
+            'FS_PATCH_MISMATCH',
+          )
+        }
+        after = applied.after
+      }
+      const dstExisting = await this.probe(dstKey, dst.displayPath, signal)
+      if (dstExisting !== undefined && !dstExisting.isFile()) {
+        throw new FsError(`cannot move to "${destination.displayPath}": not a regular file`, 'FS_NOT_REGULAR_FILE')
+      }
+      this.checkWriteIntent(dstExisting, options.expectedDestination, dst)
+      const destBefore = dstExisting === undefined ? null : await this.readForDiff(dst, signal)
+      const version = await this.writeAtomic(
+        dst,
+        restoreLineEndings(after, detectsCrlf(raw)),
+        dstExisting,
+        options.expectedDestination?.kind === 'createIfAbsent',
+        signal,
+      )
+      const destinationOutcome: FsWriteOutcome = {
+        operation: dstExisting === undefined ? 'create' : 'update',
+        version,
+        before: destBefore,
+        after,
+      }
+      const { alias } = this.current()
+      try {
+        assertNotAborted(signal, 'delete')
+        await this.engine.rm(alias, srcPath, false, signal)
+      } catch (error: unknown) {
+        const failure = mapError(error, 'delete', source.displayPath, signal)
+        return {
+          sourceBefore,
+          destination: destinationOutcome,
+          sourceDeleted: false,
+          sourceFailure: { code: failure.code, message: failure.message },
+        }
+      }
+      return { sourceBefore, destination: destinationOutcome, sourceDeleted: true }
+    }))
   }
 
   private async withLock<T>(targetKey: string, operation: () => Promise<T>): Promise<T> {

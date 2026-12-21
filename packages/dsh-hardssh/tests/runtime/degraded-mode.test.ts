@@ -168,7 +168,7 @@ describe('hardssh health registry', () => {
     const initial = health.snapshot()
     expect(Object.values(initial.features).every(feature => feature.state === 'degraded')).toBe(true)
     expect(initial.packageVersion).toMatch(/^\d+\.\d+\.\d+/)
-    expect(initial.testedDshRange).toContain('0.1.5')
+    expect(initial.testedDshRange).toContain('0.3.0-rc.4')
 
     health.set('sshTools', { state: 'ready' })
     expect(health.snapshot().features.sshTools.state).toBe('ready')

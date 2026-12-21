@@ -2,6 +2,20 @@
 
 > 自 v0.1.2 起开始记录；更早的迭代版本见 Git 提交历史。
 
+## v0.2.10 — 2026-12-21
+
+### 适配 DSH 0.3.0-rc.4
+
+- **版本声明与兼容矩阵迁移到 0.3.0 线**。`engines.dsh` 改为 `>=0.3.0-rc.4 <0.4.0-0`，`engines.node` 对齐 DSH 的 `^24.22.3 || >=26.13.1`；开发依赖、React/React DOM 类型与 catalog（`19.3.1` / `@types/react` `~19.3.0` / `@types/react-dom` `~19.3.0`）切换到 `0.3.0-rc.4` 组件线。新增 `compat/dsh-0.3.0-rc.4.json` 与对应的 CI 矩阵；删除不再适用的 0.1.x 兼容集。旧的 `>=0.1.6-alpha.1` 区间在 DSH 的 `includePrerelease: true` 检查下会放行更高版本，但运行时实际不兼容，已替换为有界声明。
+- **修复激活即失败：`ctx.root` 与设置接口移除**。Cordis 4.2.1 中 `ctx.root` 为 `undefined`，`ctx.root.on(...)` 会在 `watchSecretStorageDrift()` 内抛 `TypeError`。改为值导入 `Context` 并使用 `ctx[Context.root]`；设置值读取兼容旧的 `get()` 与 0.3.0 的 `describe({ redactSecrets: false })`，监听改为 `settings/document-updated(ns, revision)` 后重新读取，同时检查新表单命名空间 `hardssh` 与历史 `dsh-ssh`。
+- **补齐 `FileSystem` 0.3.0 新增的抽象成员**。`SshFileSystem` 实现 `patchText`（复用 `@deepseek-ai/dsh-fs-patch` 的 `applyHunks`，保留 LF 匹配/CRLF 存储与版本守卫，失败返回 `FS_PATCH_MISMATCH`）、`deleteFile`（版本校验 + 有界 diff 基准 + `engine.rm`）、`moveFile`（双目标锁、可选补丁、目标写入意图、发布后删除源并如实报告 `sourceDeleted: false`）。`SwitchFileSystem` 新增三者并按工作区命名空间路由，远程目标不传本地 sandbox 策略。`@deepseek-ai/dsh-fs-patch` 声明为 peer 并保持构建 external。
+- **客户端迁移到 React 19 与 0.3.0 上下文类型**。移除已不存在的 `@deepseek-ai/dsh-client-runtime` 类型导入，改用 `@deepseek-ai/cordis` 的 `Context`，并仅类型引入 `dsh-client-ui-renderer/client`（`ctx.slots`）与 `dsh-api-session-controller/client`（`ctx.sessions`）；`dsh.client.inject` 更新为实际提供服务的包。修复 React 19 下 `ReactElement.props` 为 `unknown` 导致的 spread 类型错误；`main` 插槽的 `inject` 不再显式标注 `Record<string, unknown>`，让 0.3.0 正确推断注入属性。
+
+### 测试
+
+- 新增 `tests/remote/remote-fs-write-ops.test.ts`（9 个用例：补丁成功/CRLF/不匹配/过期版本、删除与目录拒绝、移动成功/自移动/目标守卫/源删除失败的部分成功）与 `tests/switch/switch-fs-write-ops.test.ts`（3 个用例：远程路由剥离本地 sandbox 策略、本地保留策略、跨工作区移动拒绝）。
+- 默认测试套件 `83` 个文件全部通过（`771` 通过、`4` 跳过）；`pnpm typecheck`、构建与 `npm pack` 均通过。
+
 ## v0.2.9 — 2026-11-06
 
 ### 修复

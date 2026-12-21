@@ -19,15 +19,19 @@
 
 import { FileSystem, FsError } from '@deepseek-ai/dsh-fs'
 import type {
+  FsDeleteOutcome,
   FsDirEntry,
   FsEditOutcome,
   FsEditRequest,
   FsInfo,
+  FsMoveOutcome,
   FsPathInfo,
   FsTarget,
+  FsVersion,
   FsWriteIntent,
   FsWriteOutcome,
 } from '@deepseek-ai/dsh-fs'
+import type { PatchHunk } from '@deepseek-ai/dsh-fs-patch'
 import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import type { Context } from '@deepseek-ai/cordis'
 import { translateAnchorPath } from './anchor-path.ts'
@@ -393,6 +397,63 @@ export class SwitchFileSystem extends FileSystem {
     // Same local-only semantics as writeText above.
     const policy = decoded.world.namespace === '' ? sandboxPolicy : undefined
     return decoded.world.backend.editText({ targetKey: decoded.rawKey as FsTarget['targetKey'], displayPath: target.displayPath }, edit, expected, signal, policy)
+  }
+
+  override async patchText(
+    target: FsTarget,
+    hunks: readonly PatchHunk[],
+    expected?: { version: FsVersion },
+    signal?: AbortSignal,
+    sandboxPolicy?: SandboxExecutionPolicy,
+  ): Promise<FsEditOutcome> {
+    const decoded = this.decode(String(target.targetKey))
+    if (decoded === undefined) throw new Error('fs-ssh: cannot route target')
+    // Per-call sandbox escalation is a local concept; remote worlds are bounded by their workspace root.
+    const policy = decoded.world.namespace === '' ? sandboxPolicy : undefined
+    return decoded.world.backend.patchText(
+      { targetKey: decoded.rawKey as FsTarget['targetKey'], displayPath: target.displayPath },
+      hunks, expected, signal, policy,
+    )
+  }
+
+  override async deleteFile(
+    target: FsTarget,
+    expected?: { version: FsVersion },
+    signal?: AbortSignal,
+    sandboxPolicy?: SandboxExecutionPolicy,
+  ): Promise<FsDeleteOutcome> {
+    const decoded = this.decode(String(target.targetKey))
+    if (decoded === undefined) throw new Error('fs-ssh: cannot route target')
+    const policy = decoded.world.namespace === '' ? sandboxPolicy : undefined
+    return decoded.world.backend.deleteFile(
+      { targetKey: decoded.rawKey as FsTarget['targetKey'], displayPath: target.displayPath },
+      expected, signal, policy,
+    )
+  }
+
+  override async moveFile(
+    source: FsTarget,
+    destination: FsTarget,
+    options: {
+      hunks?: readonly PatchHunk[]
+      expectedSource?: { version: FsVersion }
+      expectedDestination?: FsWriteIntent
+    },
+    signal?: AbortSignal,
+    sandboxPolicy?: SandboxExecutionPolicy,
+  ): Promise<FsMoveOutcome> {
+    const from = this.decode(String(source.targetKey))
+    const to = this.decode(String(destination.targetKey))
+    if (from === undefined || to === undefined) throw new Error('fs-ssh: cannot route target')
+    if (from.world.namespace !== to.world.namespace) {
+      throw new FsError(`cannot move "${source.displayPath}" across workspaces`, 'FS_IO_ERROR')
+    }
+    const policy = from.world.namespace === '' ? sandboxPolicy : undefined
+    return from.world.backend.moveFile(
+      { targetKey: from.rawKey as FsTarget['targetKey'], displayPath: source.displayPath },
+      { targetKey: to.rawKey as FsTarget['targetKey'], displayPath: destination.displayPath },
+      options, signal, policy,
+    )
   }
 }
 

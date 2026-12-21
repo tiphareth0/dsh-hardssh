@@ -10,7 +10,7 @@
  * The id is deliberately our own rather than a shipped one: a fresh id is
  * added beside the shipped rows, while reusing one would replace that row.
  */
-import type { ClientContext } from '@deepseek-ai/dsh-client-runtime/client'
+import type { Context as ClientContext } from '@deepseek-ai/cordis'
 // Type-only: pulls the SlotMap augmentation for `sidebar.panellist` / `main`
 // and their owner-prop shapes.
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
@@ -67,7 +67,9 @@ export interface WorkspacePanelDeps {
  * @param deps - the workspace manager and the host API the panel uses.
  */
 export function registerWorkspacePanel(ctx: ClientContext, deps: WorkspacePanelDeps): void {
-  const inject = (): Record<string, unknown> => ({ manager: deps.manager, sshApi: deps.sshApi })
+  // DSH 0.3.0 infers the slot's injected prop face from this thunk; annotating
+  // it as Record<string, unknown> would hide the required `manager` field.
+  const inject = () => ({ manager: deps.manager, sshApi: deps.sshApi })
 
   // The global row: the shell renders the button and the active highlight from
   // the list metadata, and selecting it calls layout.selectPanel(id).

@@ -3,23 +3,18 @@ import type { Context } from '@deepseek-ai/cordis'
 /**
  * DSH component line covered by the compatibility matrix.
  *
- * The matrix first claimed `>=0.1.5-alpha.1`; running that earliest set
- * disproved it — `@deepseek-ai/dsh-client-ui-slots@0.1.5-alpha.1` has no `main`
- * slot, so `registerWorkspacePanel` fails typecheck and the center panel would
- * have nowhere to mount. `0.1.5-alpha.*` therefore remains unsupported
- * (recorded as verified-incompatible, see compat/README.md).
- *
- * The declared range covers the empirically verified lines: `0.1.5-rc.1`,
- * `0.1.5-rc.2`, `0.1.6-alpha.1` and `0.1.6-alpha.2` (every component publishes
- * the 0.1.6 alphas except `dsh-code-runtime`, which stays on `0.1.5-rc.2` in
- * those sets). The `|| >=0.1.6-alpha.1` arm exists because semver only matches
- * a prerelease candidate when some comparator carries the same
- * major.minor.patch tuple with a prerelease — a plain `>=0.1.5-rc.1 <0.1.7`
- * would silently exclude `0.1.6-alpha.x`.
+ * The 0.3 line rewrote several surfaces this plugin builds on: the Cordis
+ * context moved to `ctx[Context.root]`, settings became `describe()`-driven
+ * forms, `FileSystem` gained `patchText` / `deleteFile` / `moveFile`, and the
+ * Web client runs on React 19 without `@deepseek-ai/dsh-client-runtime`.
+ * The declared range and node engine match the empirically verified
+ * `dsh-0.3.0-rc.4` set (see compat/README.md and `compat/dsh-0.3.0-rc.4.json`).
+ * `engines.dsh` alone decides DSH compatibility, so the peer ranges are kept in
+ * lockstep for package-manager consumers but are not consulted by DSH itself.
  */
-export const TESTED_DSH_RANGE = '>=0.1.5-rc.1 <0.1.7 || >=0.1.6-alpha.1'
+export const TESTED_DSH_RANGE = '>=0.3.0-rc.4 <0.4.0-0'
 /** Node versions exercised in CI and accepted by package.json. */
-export const TESTED_NODE_RANGE = '^22.19.0 || >=24.0.0'
+export const TESTED_NODE_RANGE = '^24.22.3 || >=26.13.1'
 
 export type ContractKind = 'required-runtime' | 'optional-service' | 'type-only'
 
@@ -55,6 +50,12 @@ export const HARDSSH_CONTRACT: readonly ContractRequirement[] = Object.freeze([
     kind: 'required-runtime',
     exports: ['LocalFileSystem'],
     reason: 'local provider and compatibility fallback',
+  },
+  {
+    packageName: '@deepseek-ai/dsh-fs-patch',
+    kind: 'required-runtime',
+    exports: ['applyHunks'],
+    reason: 'patchText applies DSH-parsed hunks through the shared matcher',
   },
   {
     packageName: '@deepseek-ai/dsh-fs-sandbox',
@@ -111,9 +112,14 @@ export const HARDSSH_CONTRACT: readonly ContractRequirement[] = Object.freeze([
     reason: 'announcement text is optional and must not gate host operation',
   },
   {
-    packageName: '@deepseek-ai/dsh-client-runtime',
+    packageName: '@deepseek-ai/dsh-client-ui-renderer',
     kind: 'type-only',
-    reason: 'ClientContext typing and module augmentation',
+    reason: 'declares the client Context augmentation for ctx.slots',
+  },
+  {
+    packageName: '@deepseek-ai/dsh-api-session-controller',
+    kind: 'type-only',
+    reason: 'declares the client Context augmentation for ctx.sessions',
   },
   {
     packageName: '@deepseek-ai/dsh-client-ui-sidebar-right',

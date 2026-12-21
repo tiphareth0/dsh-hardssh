@@ -92,11 +92,13 @@ function mountModal(node: ReactElement): () => void {
     root.unmount()
     host.remove()
   }
-  const callerOnClose = (node.props as { onClose?: () => void }).onClose
+  // React 19 types default ReactElement.props to unknown; read a typed view once.
+  const props = node.props as { onClose?: () => void }
+  const callerOnClose = props.onClose
   const chainedOnClose = callerOnClose !== undefined
     ? () => { callerOnClose(); close() }
     : close
-  root.render(createElement(node.type, { ...node.props, onClose: chainedOnClose }))
+  root.render(createElement(node.type, { ...props, onClose: chainedOnClose }))
   return close
 }
 

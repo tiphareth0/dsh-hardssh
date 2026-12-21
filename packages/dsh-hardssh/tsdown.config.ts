@@ -21,6 +21,7 @@ import { clientBundle } from './tsdown.client.ts'
 // map instead of reaching into src/.
 export default clientBundle('@tiphareth/dsh-hardssh', ['src/index.ts', 'src/fs.ts', 'src/subprocess.ts', 'src/workspace.ts', 'src/base/index.ts'], {
   libExternal: [
+    '@deepseek-ai/dsh-fs-patch',
     '@deepseek-ai/dsh-host-webserver',
     '@deepseek-ai/dsh-settings',
     '@deepseek-ai/schemastery',

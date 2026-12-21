@@ -17,7 +17,7 @@
  * CRUD lives there, so this console keeps only the per-session operations:
  * terminal, transfer, tunnels, cluster.
  */
-import type { ClientContext } from '@deepseek-ai/dsh-client-runtime/client'
+import type { Context as ClientContext } from '@deepseek-ai/cordis'
 // Type-only: pulls the SidebarRightTabDefinition type and the `sidebar.right.*`
 // SlotMap augmentations.
 import type { SidebarRightGuideEntry } from '@deepseek-ai/dsh-client-ui-sidebar-right/client'

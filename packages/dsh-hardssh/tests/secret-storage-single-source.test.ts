@@ -66,19 +66,37 @@ describe('watchSecretStorageDrift (apply wiring)', () => {
     vi.restoreAllMocks()
   })
 
-  /** Plugin-like ctx: a child of the root with a settings service provided. */
-  function harness(running: 'none' | 'vault', resolved: unknown): { ctx: Context; emitFrom: (section: unknown) => void; warn: ReturnType<typeof vi.spyOn> } {
+  /**
+   * Plugin-like ctx for DSH 0.3.0: the settings service exposes `describe()`
+   * (keyed by profile entry id — the hardssh row) and announces revisions with
+   * `settings/document-updated(ns, revision)`. The section value is re-read.
+   */
+  function harness(
+    running: 'none' | 'vault',
+    resolved: unknown,
+    namespace = 'hardssh',
+  ): { ctx: Context; emitFrom: (section: unknown) => void; warn: ReturnType<typeof vi.spyOn> } {
     const root = new Context()
     const ctx = root.extend()
-    ctx.provide('settings', { get: (ns: string) => (ns === SSH_SETTINGS_NAMESPACE ? resolved : undefined) })
+    let current: unknown = resolved
+    ctx.provide('settings', {
+      describe: () => current === undefined ? [] : [{ ns: namespace, value: current }],
+    } as never)
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     watchSecretStorageDrift(ctx, running)
     // The settings service is a sibling context: emit the way it does.
     const settingsCtx = root.extend()
-    return { ctx, emitFrom: (section) => settingsCtx.emit('settings/updated', SSH_SETTINGS_NAMESPACE, section, {}, 'provider'), warn }
+    return {
+      ctx,
+      emitFrom: (section) => {
+        current = section
+        settingsCtx.emit('settings/document-updated', namespace as never, 1)
+      },
+      warn,
+    }
   }
 
-  it('warns at mount when the namespace disagrees with the running mode', () => {
+  it('warns at mount when the form value disagrees with the running mode', () => {
     const { warn } = harness('none', { secretStorage: 'vault' })
     expect(warn).toHaveBeenCalledTimes(1)
     expect(String(warn.mock.calls[0]?.[0])).toContain("running 'none'")
@@ -89,7 +107,7 @@ describe('watchSecretStorageDrift (apply wiring)', () => {
     expect(warn).not.toHaveBeenCalled()
   })
 
-  it('re-checks on every committed settings change from a sibling context', () => {
+  it('re-reads the section on every settings/document-updated from a sibling context', () => {
     const { emitFrom, warn } = harness('none', { secretStorage: 'none' })
     expect(warn).not.toHaveBeenCalled()
     emitFrom({ secretStorage: 'vault' })
@@ -104,13 +122,21 @@ describe('watchSecretStorageDrift (apply wiring)', () => {
     expect(warn).toHaveBeenCalledTimes(1)
   })
 
+  it('still checks the legacy dsh-ssh namespace left by an upgraded profile', () => {
+    const { warn } = harness('none', { secretStorage: 'vault' }, SSH_SETTINGS_NAMESPACE)
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(String(warn.mock.calls[0]?.[0])).toContain("resolves to 'vault'")
+  })
+
   it('ignores other namespaces', () => {
     const root = new Context()
     const ctx = root.extend()
-    ctx.provide('settings', { get: () => ({ secretStorage: 'none' }) })
+    ctx.provide('settings', {
+      describe: () => [{ ns: 'hardssh', value: { secretStorage: 'none' } }],
+    } as never)
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     watchSecretStorageDrift(ctx, 'none')
-    root.emit('settings/updated', 'other-namespace', { secretStorage: 'vault' }, {}, 'provider')
+    root.emit('settings/document-updated', 'other-namespace' as never, 1)
     expect(warn).not.toHaveBeenCalled()
   })
 })

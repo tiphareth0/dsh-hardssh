@@ -8,7 +8,7 @@
  * panel container by selector, which the 0.1.5 shell no longer renders — the
  * surfaces are standard plugin extension points now (see ./ops-tab.tsx).
  */
-import type { ClientContext } from '@deepseek-ai/dsh-client-runtime/client'
+import type { Context as ClientContext } from '@deepseek-ai/cordis'
 // Type-only: pulls the locale plugin's Context merge (ctx.locale).
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 // Type-only: pulls the LocaleNamespaceMap merge table.

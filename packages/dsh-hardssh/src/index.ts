@@ -26,7 +26,7 @@
  * cutover marker. Emergency generic-to-legacy conversion is an offline export,
  * never an alternate in-process routing mode.
  */
-import type { Context } from '@deepseek-ai/cordis'
+import { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-settings'
 import type {} from '@deepseek-ai/dsh-system-prompt'
@@ -246,10 +246,29 @@ export function watchSecretStorageDrift(ctx: Context, running: 'none' | 'vault')
     last = message
     console.warn(message)
   }
-  const settings = ctx.get('settings') as { get?: (ns: string) => unknown } | undefined
-  report(settings?.get?.(SSH_SETTINGS_NAMESPACE))
-  ctx.effect(() => ctx.root.on('settings/updated', (ns, next) => {
-    if (ns === SSH_SETTINGS_NAMESPACE) report(next)
+  // DSH 0.3.0 replaced the ad-hoc settings sections with schema-derived forms:
+  // values are read through `describe()` and this plugin's own entry is keyed
+  // by its profile row id (`hardssh`). The legacy `dsh-ssh` namespace is still
+  // checked when an upgraded profile carries one.
+  const namespaces = [SSH_SETTINGS_NAMESPACE, name]
+  const read = (ns: string): unknown => {
+    const settings = ctx.get('settings') as {
+      get?: (ns: string) => unknown
+      describe?: (options?: { redactSecrets?: boolean }) => ReadonlyArray<{ ns: string; value?: unknown }>
+    } | undefined
+    if (typeof settings?.get === 'function') return settings.get(ns)
+    const described = settings?.describe?.({ redactSecrets: false })
+    return Array.isArray(described) ? described.find(entry => entry.ns === ns)?.value : undefined
+  }
+  const check = (): void => {
+    for (const ns of namespaces) {
+      const section = read(ns)
+      if (secretStorageOf(section) !== undefined) report(section)
+    }
+  }
+  check()
+  ctx.effect(() => ctx[Context.root].on('settings/document-updated', (ns) => {
+    if (namespaces.includes(ns)) check()
   }), 'dsh-hardssh: secretStorage drift watch')
 }
 

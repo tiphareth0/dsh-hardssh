@@ -9,7 +9,13 @@
  * Failure policy: every DOM wiring problem is logged, never thrown — the
  * web shell fails the whole boot when a plugin apply throws.
  */
-import type { ClientContext } from '@deepseek-ai/dsh-client-runtime/client'
+// DSH 0.3.0: the old dsh-client-runtime is gone; the client context is a
+// Cordis context augmented by the packages that provide the services below.
+import type { Context as ClientContext } from '@deepseek-ai/cordis'
+// Type-only: brings in the Context augmentations for `ctx.slots` and
+// `ctx.sessions` (renderer and session controller own those services).
+import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
+import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 // Type-only: pulls the conversation SlotMap augmentation (the utilities slot).
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'

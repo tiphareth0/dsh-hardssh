@@ -1,13 +1,13 @@
 # dsh-hardssh
 
-[![version](https://img.shields.io/badge/version-0.2.9-4D6BFE)](CHANGELOG.md)
-[![dsh](https://img.shields.io/badge/dsh-0.1.5%20~%200.2.1-7a3ef3)](https://github.com/deepseek-ai/deepseek-harness)
+[![version](https://img.shields.io/badge/version-0.2.10-4D6BFE)](CHANGELOG.md)
+[![dsh](https://img.shields.io/badge/dsh-0.3.0--rc.4-7a3ef3)](https://github.com/deepseek-ai/deepseek-harness)
 [![license](https://img.shields.io/badge/license-BSD--3--Clause-blue)](LICENSE)
 [![dsh-plugin](https://img.shields.io/badge/topic-dsh--plugin-7a3ef3)](https://github.com/topics/dsh-plugin)
 
 **中文** · [English](./README.en.md)
 
-**【DeepSeek Harness (DSH) 的 SSH 工作区 + SSH 运维插件】** · 已适配 DSH **0.1.5 ~ 0.2.1**，**含官方桌面版（Electron）**
+**【DeepSeek Harness (DSH) 的 SSH 工作区 + SSH 运维插件】** · 已适配 DSH **0.3.0-rc.4**，**含官方桌面版（Electron）**
 
 把服务器上的任意目录变成 **SSH 工作区**：绑定后，该会话里的文件读写与命令执行**透明地运行在远端主机**，
 你和 agent 都像在操作本机一样工作——同时提供完整的 SSH 运维面板（终端、传输、隧道、命令）。
@@ -129,7 +129,7 @@ dsh plugin --profile web add </path/to/dsh-hardssh>/dist/tiphareth-dsh-hardssh-0
 
 ### 桌面版（Electron）dsh
 
-官方桌面版**可以正常加载本插件**（0.2.1-rc.5 实测：插件激活、`/api/dsh-ssh/*` 与 `/api/dsh-hardssh/*` 路由、工作区注册进官方 `ctx.workspace` 均正常）。但它的 profile 有两条特殊规则，装法与其他版本不同：
+桌面版内置的 **0.3.0-rc.4** 运行时已在隔离 Web 实例冷启动实测：插件激活、`/api/dsh-ssh/*` 与 `/api/dsh-hardssh/*` 路由、工作区注册进官方 `ctx.workspace` 均正常。但它的 profile 有两条特殊规则，装法与其他版本不同：
 
 1. **普通 CLI 不能管理桌面版的 `desktop` profile**——`dsh plugin --profile desktop …` 会被直接拒绝：
    ```
@@ -146,7 +146,7 @@ dsh plugin --profile web add </path/to/dsh-hardssh>/dist/tiphareth-dsh-hardssh-0
 
 > **新手最容易踩的一步：安装 ≠ 启用。** 插件管理器安装时只写 profile 的 `dependencies`，**不会**写 `dsh.profile.bundles`；关闭对话框且没有点「立即启用」时，插件处于「已安装、未启用」——界面没有 SSH 入口、`ssh_*` / `remote_*` 工具也不存在。由于上面的热重载缺陷，推荐路径仍是：完全退出应用 → 在 profile 的 `package.json` 里把 `@tiphareth/dsh-hardssh` 加入 `dsh.profile.bundles`（并确认 `dependencies` 已有它）→ 启动。装完可看侧边栏有没有 SSH 入口，或请求 `GET /api/dsh-ssh/health` 确认。
 
-> 已知边界：桌面版自带 dsh 的版本号即应用内置的核心版本（实测 `0.2.1-rc.5`，以应用发布为准）；插件声明的 peer 区间不设 0.2.x 上限，因此 0.2.x 的后续版本可直接加载。
+> 已知边界：桌面版自带 dsh 的版本号即应用内置的核心版本（实测 `0.3.0-rc.4`，以应用发布为准）。在没有重启桌面版进程的情况下，在应用内热启用会因 `fs`/`subprocess` 服务已被占用而失败（见上面第 2 条），必须走冷启动路径；插件通过 `engines.dsh: >=0.3.0-rc.4 <0.4.0-0` 声明当前验证线，更新的 0.4/1.x 不会自动被声明为兼容。
 
 NPM 包页面：https://www.npmjs.com/package/@tiphareth/dsh-hardssh
 
@@ -157,12 +157,10 @@ NPM 包页面：https://www.npmjs.com/package/@tiphareth/dsh-hardssh
 
 | 插件版本 | 已验证 DSH | Node | 远端主机 |
 |---|---|---|---|
-| `0.2.7`（当前） | **`0.2.1-rc.5` / `0.2.0-rc.2`（桌面版 Electron 实测）** + `>=0.1.5-rc.1 <0.1.7 \|\| >=0.1.6-alpha.1`（0.1.x 矩阵四条线全绿：`0.1.5-rc.1` / `0.1.5-rc.2` / `0.1.6-alpha.1` / `0.1.6-alpha.2`） | `^22.19.0 \|\| >=24.0.0` | POSIX（GNU 工具链实测：CentOS/RHEL；BSD/BusyBox 缺 GNU 参数时自动退回 SFTP，功能受限但可用） |
-| `0.2.5` ~ `0.2.6-alpha` | `>=0.1.5-rc.1 <0.1.7 \|\| >=0.1.6-alpha.1`（同上四条线） | 同上 | 同上 |
+| `0.2.10`（当前） | **`0.3.0-rc.4`（桌面版内置运行时的隔离 Web 实例冷启动实测）**；`engines.dsh: >=0.3.0-rc.4 <0.4.0-0`，类型/测试矩阵使用 `compat/dsh-0.3.0-rc.4.json`（整条 0.3.0-rc.4 组件线） | `^24.22.3 \|\| >=26.13.1` | POSIX（GNU 工具链实测：CentOS/RHEL；BSD/BusyBox 缺 GNU 参数时自动退回 SFTP，功能受限但可用） |
+| `0.2.5` ~ `0.2.9`（历史） | 面向 DSH `0.1.5` ~ `0.2.x`；**不兼容 0.3.0 线**（缺少新版 `FileSystem` 写入成员、仍使用已移除的 `ctx.root` 与旧设置事件/客户端类型） | `^22.19.0 \|\| >=24.0.0` | 同上 |
 
-> 0.2.x 线的说明：宿主侧（插件激活、路由、工作区注册进官方 `ctx.workspace`）已在 **桌面版 0.2.1-rc.5 / 0.2.0-rc.2** 上实测通过；客户端会话跟随已按 0.2.x 的新会话 API（`retainedBy.mainView`）适配。0.1.x 的四条线由 `compat/dsh-*.json` 兼容集与 CI 矩阵保证；**0.2.x 的兼容集尚未加入矩阵**（见 `compat/README.md` 的约定）。
-
-> 更早的 `0.1.5-alpha.1` **不支持**：`dsh-client-ui-slots@0.1.5-alpha.1` 没有 `main` 槽位，工作区面板无处挂载（矩阵实测 typecheck 直接失败）。见 `compat/README.md`。
+> `0.2.10` 的 0.3 适配包括：`FileSystem` 新增的 `patchText` / `deleteFile` / `moveFile`（SSH 后端与切换门面均已实现）、`ctx[Context.root]` 与 `settings/document-updated` / `settings.describe()`、React 19 客户端类型与 `createRoot` 用法，以及移除 `@deepseek-ai/dsh-client-runtime` 类型依赖。旧 0.1.x 兼容集已随基线迁移移除，详见 `compat/README.md`。
 
 - **内核侧契约**：插件实际使用的运行时导出（`FileSystem`/`FsError`/`SubprocessRuntime`/`SandboxedFileSystem`/`defineTool` 等）都由 `src/runtime/compat-contract.ts` 列明，并在测试里逐个 import 校验；`peerDependencies` 不再使用无边界 `"*"`。
 - **可选集成**：`settings` / `systemPrompt` / `webServer` / 客户端 slot 缺失时**降级而不是失败**——插件照常加载，只是少了对应界面。
