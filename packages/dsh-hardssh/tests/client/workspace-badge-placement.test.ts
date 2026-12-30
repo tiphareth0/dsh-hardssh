@@ -39,9 +39,9 @@ function row(title: string): { row: HTMLElement; titleEl: HTMLElement; projectTe
 
 describe('workspace badge placement', () => {
   it('mounts the badge as a sibling after projectText, never inside the title text', () => {
-    const long = 'demo-project'
+    const long = 'demo-app-service'
     const { row: project, titleEl, projectText } = row(long)
-    disposers.push(mountWorkspaceBadges([{ id: 'w1', title: long, alias: 'demo-host', remoteRoot: '/data/model', anchorPath: 'C:\\anchor' }]))
+    disposers.push(mountWorkspaceBadges([{ id: 'w1', title: long, alias: 'demo-host', remoteRoot: '/srv/projects/demo-app', anchorPath: 'C:\\anchor' }]))
 
     const badge = project.querySelector<HTMLElement>('[data-ssh-badge]')
     expect(badge).not.toBeNull()
@@ -59,10 +59,10 @@ describe('workspace badge placement', () => {
     // Old layout: badge (with its label text) inside the title span.
     const stale = document.createElement('span')
     stale.dataset.sshBadge = 'connected'
-    stale.textContent = '/data/model（demo-host）'
+    stale.textContent = '/srv/projects/demo-app（demo-host）'
     titleEl.appendChild(stale)
 
-    disposers.push(mountWorkspaceBadges([{ id: 'w2', title, alias: 'demo-host', remoteRoot: '/data/model', anchorPath: 'C:\\anchor' }]))
+    disposers.push(mountWorkspaceBadges([{ id: 'w2', title, alias: 'demo-host', remoteRoot: '/srv/projects/demo-app', anchorPath: 'C:\\anchor' }]))
 
     const badges = project.querySelectorAll<HTMLElement>('[data-ssh-badge]')
     expect(badges).toHaveLength(1)
@@ -77,10 +77,10 @@ describe('workspace badge placement', () => {
     const { row: project, projectText } = row('renamed-natively')
     project.setAttribute('data-row-key', 'workspace:w1')
     disposers.push(mountWorkspaceBadges(
-      [{ id: 'r1', title: 'demo-project', alias: 'demo-host', remoteRoot: '/data/model', anchorPath: 'C:\\anchor' }],
+      [{ id: 'r1', title: 'demo-app-service', alias: 'demo-host', remoteRoot: '/srv/projects/demo-app', anchorPath: 'C:\\anchor' }],
       undefined,
       undefined,
-      new Map([['w1', { alias: 'demo-host', remoteRoot: '/data/model' }]]),
+      new Map([['w1', { alias: 'demo-host', remoteRoot: '/srv/projects/demo-app' }]]),
     ))
 
     const badge = project.querySelector<HTMLElement>('[data-ssh-badge]')

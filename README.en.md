@@ -14,14 +14,7 @@ command execution in that session run **transparently on the remote host** — y
 the agent work exactly as if it were local — plus a complete SSH operations panel
 (terminal, transfers, tunnels, commands).
 
-## Screenshots
-
-<div align="center">
-  <img src="./image/SSH工作区预览.png" alt="SSH workspace preview" width="720px"/>
-  <p><em>Turn a server directory into a workspace — file I/O and commands route transparently to the remote host</em></p>
-  <img src="./image/SSH工作区管理.png" alt="SSH workspace manager" width="720px"/>
-  <p><em>Manage SSH workspaces grouped by server: connection badges, edit/delete servers, add a new server</em></p>
-</div>
+<!-- TODO(human): replace with redacted 0.4.0 UI screenshots (the old image/SSH工作区预览.png and image/SSH工作区管理.png contain a real alias / old UI and their references were removed). -->
 
 ## Why this plugin
 

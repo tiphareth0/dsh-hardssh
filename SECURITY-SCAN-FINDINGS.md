@@ -4,7 +4,7 @@ Companion to [SECURITY.md](./SECURITY.md). Written for the reviewer of an automa
 every finding class this repository triggers is listed with the **exact code it points at**,
 who can reach that code, and what (if anything) was changed.
 
-Line numbers are as of `b7358aa` (plugin `0.2.6-alpha`).
+Line numbers are approximate as of plugin `0.3.0-alpha`; the referenced files are authoritative.
 
 ## 0. How the scan reads this plugin
 
@@ -12,18 +12,22 @@ Line numbers are as of `b7358aa` (plugin `0.2.6-alpha`).
 configured**; that is its purpose. dsh.so's own risk model maps "shell / subprocess" and
 "dynamic code execution" hits to **needs review (medium)**, not critical — only hardcoded
 secrets, exfiltration endpoints, destructive patterns and mining are blocking. This
-repository has none of those four: no secret material is embedded, `src/` contains no
-third-party endpoint (every `fetch()` targets this plugin's own `/api/...` routes), and file
-deletion/rewrite is limited to a resolved workspace root plus the plugin's own state files
-(`~/.dsh/dsh-ssh.json`, the optional vault, the workspace ledger — all written by atomic
-temp-file rename).
+repository has none of those four: no secret material is hardcoded, `src/` contains no
+third-party endpoint (every `fetch()` targets this plugin's own `/api/...` routes), and local
+file deletion/rewrite is limited to workspace-owned roots plus the plugin's own state files
+(`~/.dsh/dsh-ssh.json`, the optional vault, the workspace ledger — written by atomic
+temp-file rename). Credential files are read only as part of SSH authentication and
+read-only config parsing (section C), never exfiltrated. Explicit SSH operations
+(`ssh_upload`, `ssh_download`, terminal, `ssh_exec`) intentionally use the configured remote
+account's authority and may target remote paths/processes outside a workspace root.
 
 Verify the load-bearing claims yourself:
 
 ```sh
-# 1. no credential-file access anywhere in the source
-git grep -nE "id_rsa|id_ed25519|id_ecdsa|\.pem|BEGIN .*PRIVATE KEY" -- packages/dsh-hardssh/src
-#    → no output
+# 1. credential handling: every private-key/config read is in the SSH auth or read-only config path
+git grep -nE "readFileSync|id_rsa|id_ed25519|id_ecdsa|\.pem|BEGIN .*PRIVATE KEY|keyNeedsPassphrase" -- packages/dsh-hardssh/src/ssh
+#    → key reads: connection/manager.ts (authentication) and ssh-config.ts (~/.ssh/config, read-only);
+#      no code writes a private key or ~/.ssh/config
 
 # 2. every HTTP call goes to the plugin's own relative /api/... route
 git grep -nE "API_BASE\s*=|api/dsh" -- packages/dsh-hardssh/src | head
@@ -84,24 +88,31 @@ rollback tests (`tests/runtime/workspace-rollback.test.ts`). None of it ships in
 
 ## C. "Reference to .ssh credentials"
 
-There is no credential-file access anywhere in the source. What the scanner matched was text:
+The UI hints (`src/client/ssh/locales.ts`) describe key paths generically, but `.ssh`
+references in the source also describe **real, deliberate SSH behavior**:
 
-| Before | Now |
-|---|---|
-| `src/client/ssh/locales.ts:57` — zh UI hint `如 ~/.ssh/id_ed25519` | `私钥文件的绝对路径（如 /home/you/keys/your-key）` |
-| `src/client/ssh/locales.ts:227` — en UI hint `e.g. ~/.ssh/id_ed25519` | `Absolute path to the private key file (e.g. /home/you/keys/your-key)` |
-| test fixtures naming key files (`tests/ssh/store.test.ts`, `tests/ssh/secure-store.test.ts`) | neutral `~/keys/project-key` / `~/keys/dev-key` (assertions updated) |
+1. **`~/.ssh/config` is a live, read-only host source.** `src/ssh/ssh-config.ts` parses
+   `Host`/`HostName`/`Port`/`User`/`IdentityFile`/`ProxyJump` on demand (cache keyed by
+   mtime/size). The plugin never writes that file. Host overrides/metadata live in
+   `~/.dsh/dsh-ssh.json` (`0600` in `0700`).
+2. **Private keys are read only for authentication.** An explicit `keyPath` / `IdentityFile`
+   is honoured for every auth kind; a missing explicit key is a clear error and never falls
+   back to a default key. Only a key-auth host with no explicit key path probes OpenSSH's
+   default names (`~/.ssh/id_ed25519`, `id_ecdsa`, `id_rsa`, `id_dsa`). Password-auth hosts
+   never auto-load a default private key. A default key detected as encrypted (`ENCRYPTED` /
+   OpenSSH `bcrypt` / PKCS#8 `BEGIN ENCRYPTED PRIVATE KEY`) is skipped when a password or
+   ssh-agent is available; if it is the only method the user is prompted for its passphrase.
+   With a supplied passphrase the key is read and used.
+3. **No key material is written or leaked by the plugin.** Keys are read into memory for the
+   ssh2 handshake only; the plugin never writes, copies, or logs a private key. Output/error
+   redaction replaces known session secrets; hosts and fingerprints are non-secret metadata.
 
-After those edits `git grep -nE "id_rsa|id_ed25519|id_ecdsa|\.pem" -- packages/dsh-hardssh` returns
-nothing. What remains is `~/.ssh/config`, which names a **feature**: the explicit
-"Import ~/.ssh/config" action that reads host entries (`Host`/`HostName`/`User`/`Port`/
-`IdentityFile`/`ProxyJump`) into the host list when the user clicks it. No private key is
-opened, copied, or transmitted by that path or any other.
-
-Credential handling, for the record: nothing is persisted in the default mode
-(`secretStorage: none` — passwords/passphrases live in session memory and are dropped when the
-pooled connection is recycled); opt-in `vault` mode encrypts with AES-256-GCM + scrypt under a
-directory the fs seam refuses to serve; host config is written `0600` in a `0700` directory.
+Credential storage: default `secretStorage: none` never persists passwords/passphrases —
+they live in session memory and are dropped when the pooled connection is retired. Opt-in
+`vault` mode encrypts entries with AES-256-GCM per-entry nonces and a scrypt-derived master
+key (N=131072, r=8, p=1) at `~/.dsh/ssh-secrets/dsh-ssh-vault.json` (`0600`/`0700`); the
+current and pre-relocation vault directories are denied to the fs seam. Environment
+auto-unlock is off unless `vaultAutoUnlock: env` is explicitly configured.
 
 ## D. "HTTP request to a raw IP address"
 
@@ -121,11 +132,15 @@ CSRF protection.
 ## E. What is constrained, summarised
 
 - REST + WebSocket: loopback and same-origin only (`guard()`, `isLoopbackRequest`).
-- Host config `0600` / `0700`; credentials not persisted by default; vault directory denied to
-  the fs seam.
+- Host config `0600` / `0700`; `~/.ssh/config` is read-only; credentials not persisted by
+  default; opt-in vault `0600`/`0700` and its current/legacy directories denied to the fs
+  seam.
 - Host keys: trust-on-first-use; a changed key re-prompts.
-- Remote file paths: resolved and confined to the workspace's remote root; symlink escape
-  fails closed. Local workspace paths: same, plus the shell spawn jail.
+- Workspace-routed remote file paths: resolved and confined to the workspace's remote root;
+  symlink escape fails closed. Local workspace paths: same, plus the shell spawn jail.
+  Explicit SSH operations (`ssh_exec`/`ssh_upload`/`ssh_download`/terminal/tunnels) instead
+  act with the configured remote account's authority and accept explicit absolute remote
+  paths; they are not workspace-jailed.
 - Optional per-host command policy (deny/allow names and regexes) — documented as a
   **guardrail, not a sandbox**; hard limits belong on the server.
 - No telemetry, no third-party endpoint, no persistence installation (no cron/systemd/rc

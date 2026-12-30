@@ -13,8 +13,8 @@
 import { describe, expect, it } from 'vitest'
 import { replaceAnchorPaths } from '../../src/client/anchor-display.ts'
 
-const ANCHOR = 'C:\\Users\\user\\.dsh\\ssh-workspaces\\00000000'
-const LABEL = '/user/2026/project（project）'
+const ANCHOR = 'C:\\Users\\alice\\.dsh\\ssh-workspaces\\a1b2c3d4'
+const LABEL = '/srv/projects/demo-app（demo-host）'
 
 function labels(): Map<string, string> {
   return new Map([
@@ -38,7 +38,7 @@ describe('replaceAnchorPaths', () => {
   })
 
   it('leaves unrelated text untouched', () => {
-    const text = 'C:\\Users\\user\\.dsh\\ssh-workspaces\\other-id'
+    const text = 'C:\\Users\\alice\\.dsh\\ssh-workspaces\\other-id'
     expect(replaceAnchorPaths(text, labels())).toBe(text)
     expect(replaceAnchorPaths('普通文本', labels())).toBe('普通文本')
   })

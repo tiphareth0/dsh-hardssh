@@ -7,7 +7,7 @@
  * it the harness's path resolution saw the timeout and killed the whole agent
  * turn:
  *
- *   cannot resolve "/user/2026/project/.git":
+ *   cannot resolve "/srv/projects/demo-app/.git":
  *     remote realpath timed out after 15000ms
  *
  * The host was not slow: the same non-existent path answers in ~5ms through the
@@ -149,8 +149,8 @@ describe('a stalled channel no longer kills the read', () => {
     // The exact failure mode: the first channel stops answering, the read times
     // out, the transport is retired, and the replay lands on a healthy one.
     const ssh = new SftpService(retryingAccess([new StalledSftp(), new HealthySftp()]), SFTP_OPTIONS)
-    await expect(ssh.canonicalPath('host', '/user/2026/project/.git', { allowMissingLeaf: true }))
-      .resolves.toBe('/user/2026/project/.git')
+    await expect(ssh.canonicalPath('host', '/srv/projects/demo-app/.git', { allowMissingLeaf: true }))
+      .resolves.toBe('/srv/projects/demo-app/.git')
     ssh.dispose()
   })
 

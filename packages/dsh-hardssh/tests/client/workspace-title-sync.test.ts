@@ -11,15 +11,15 @@ import { describe, expect, it } from 'vitest'
 import { joinShellWorkspaces, titleDrift } from '../../src/client/workspace-title-sync.ts'
 
 const RECORDS = [
-  { id: 'r1', title: 'demo-project', anchorPath: 'C:\\Users\\user\\.dsh\\ssh-workspaces\\00000000' },
-  { id: 'r2', title: 'tools', anchorPath: 'C:\\Users\\user\\.dsh\\ssh-workspaces\\00000000' },
+  { id: 'r1', title: 'demo-app', anchorPath: 'C:\\Users\\alice\\.dsh\\ssh-workspaces\\a1b2c3d4' },
+  { id: 'r2', title: 'tools', anchorPath: 'C:\\Users\\alice\\.dsh\\ssh-workspaces\\e5f60718' },
 ]
 
 describe('joinShellWorkspaces', () => {
   it('joins by anchor path and tolerates case/slash spelling', () => {
     const joined = joinShellWorkspaces(RECORDS, [
-      { workspaceId: 'w1', title: 'renamed-natively', path: 'c:/users/user/.dsh/ssh-workspaces/00000000' },
-      { workspaceId: 'w2', title: 'tools', path: 'C:\\Users\\user\\.dsh\\ssh-workspaces\\00000000\\' },
+      { workspaceId: 'w1', title: 'renamed-natively', path: 'c:/users/alice/.dsh/ssh-workspaces/A1B2C3D4' },
+      { workspaceId: 'w2', title: 'tools', path: 'C:\\Users\\alice\\.dsh\\ssh-workspaces\\e5f60718\\' },
     ])
     expect([...joined.keys()].sort()).toEqual(['w1', 'w2'])
     expect(joined.get('w1')?.id).toBe('r1')
@@ -38,10 +38,10 @@ describe('joinShellWorkspaces', () => {
 describe('titleDrift', () => {
   it('reports the shell title when it differs from the record', () => {
     const drift = titleDrift(RECORDS, [
-      { workspaceId: 'w1', title: 'project_new', path: RECORDS[0]!.anchorPath },
+      { workspaceId: 'w1', title: 'demo-app-renamed', path: RECORDS[0]!.anchorPath },
       { workspaceId: 'w2', title: 'tools', path: RECORDS[1]!.anchorPath },
     ])
-    expect(drift).toEqual([{ id: 'r1', title: 'project_new' }])
+    expect(drift).toEqual([{ id: 'r1', title: 'demo-app-renamed' }])
   })
 
   it('never adopts an empty shell title', () => {
@@ -52,7 +52,7 @@ describe('titleDrift', () => {
 
   it('reports nothing when both sides already agree', () => {
     expect(titleDrift(RECORDS, [
-      { workspaceId: 'w1', title: 'demo-project', path: RECORDS[0]!.anchorPath },
+      { workspaceId: 'w1', title: 'demo-app', path: RECORDS[0]!.anchorPath },
     ])).toEqual([])
   })
 })

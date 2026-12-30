@@ -84,7 +84,7 @@
 ### 修复：SFTP 通道卡死不再让整个回合失败
 
 - 真机现象：SSH 工作区里的一次运行直接失败
-  `本轮运行失败 cannot resolve "/user/2026/project/.git": Error: remote realpath timed out after 15000ms`。
+  `本轮运行失败 cannot resolve "/srv/projects/demo-app/.git": Error: remote realpath timed out after 15000ms`。
   只读探测那台 GPFS 主机后确认**文件系统并不慢**：同一个（并不存在的）路径经 shell 查询只需 **~5ms**，`realpath` 与负查询都是毫秒级、无 automount。所以 15s 预算是被**卡住的 SFTP 通道**烧掉的（请求发出去没有响应），属于典型的瞬时故障。
 - 而连接池其实**已经**具备自愈的两半：任何非 abort 失败都会 `lease.markBroken()` 退役整条传输（`withClient` 的失败分支），`withSftpTimeout` 还会额外退役共享通道；缺的只是**允许读操作在新连接上重放一次**——SFTP 读路径用的是默认 `connect-only` 策略，于是超时直接抛出，把瞬时故障升级成「整轮失败」。
 - 修法（复用既有机制，不引入缓存 / 新配置 / 失败开放）：新增 `readAccess(signal)` = `{ retryPolicy: 'idempotent', attempts: 2 }`，接到五个**纯读**路径上——`canonicalPath`、`realpaths`、`ls`、`stat`、`lstat`。`attempts: 2` 把交互式读限制为一次重放（而不是三个完整预算）。**写入类一律不动**（`upload`/`download`/`write`/`delete`/`rm`/`rename` 保持单次尝试）：重放一个已被服务端观察到的写 / 改名 / 删除可能造成重复操作——这正是 `withClient` 默认 `connect-only` 的理由。
