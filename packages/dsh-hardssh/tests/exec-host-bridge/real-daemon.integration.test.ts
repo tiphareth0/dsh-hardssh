@@ -4,9 +4,9 @@
  * registers the transport in the official `ExecHostRegistry`, and drives the
  * official `ExecHostFiles` file operations through the real daemon protocol.
  *
- * The official daemon banner currently requires Node `^24.22.3 || >=26.13.1`;
- * this test machine runs Node 24.19, so the transport's nodeRange override is
- * used here only to exercise the protocol. Production keeps the banner range.
+ * The official daemon banner requires Node `^24.22.3 || >=26.13.1`; this test
+ * exercises the real daemon only when the running Node satisfies that banner
+ * range (current dev machine: Node 26.x).
  */
 import { Context } from '@deepseek-ai/cordis'
 import ExecHostRegistry from '@deepseek-ai/dsh-exec-host'
@@ -27,9 +27,10 @@ describe('real official exec-host daemon integration', () => {
     expect(loaded.daemonPath).toContain('dsh-exec-host')
     expect(loaded.banner.node).toMatch(/\^24\.22\.3|>=26\.13\.1/)
 
-    // 1) Production range check on this machine (Node 24.19) must refuse cleanly.
+    // 1) A simulated old Node (v24.19.0) must be refused cleanly by the real
+    //    official banner range before any daemon is opened.
     const probeEngine: ExecHostSshEngine = {
-      exec: async () => ({ success: true, exitCode: 0, stdout: process.version, stderr: '' }),
+      exec: async () => ({ success: true, exitCode: 0, stdout: 'v24.19.0', stderr: '' }),
       upload: async () => undefined,
       openExec: async () => { throw new Error('must not open a daemon when Node is unsupported') },
     }
@@ -40,7 +41,8 @@ describe('real official exec-host daemon integration', () => {
       progress: { stage: () => undefined, log: () => undefined } as never,
     } as never)).rejects.toMatchObject({ code: 'EXEC_HOST_SSH_NODE_NOT_FOUND' })
 
-    // 2) Force the local Node 24.19 through the protocol with a documented test override.
+    // 2) With the real Node 26.x runtime the strict banner range passes and the
+    //    official daemon protocol runs end-to-end without any override.
     const dir = await mkdtemp(join(tmpdir(), 'hardssh-exec-host-real-'))
     const daemonFile = join(dir, 'exec-host-daemon.mjs')
     let childClosed = false
@@ -111,7 +113,6 @@ describe('real official exec-host daemon integration', () => {
       engine,
       alias: 'host',
       daemon: loaded,
-      nodeRange: '>=24.0.0', // test-only override: this machine is 24.19
       remoteHome: '/tmp',
       remoteDaemonPath: '/tmp/exec-host-daemon.mjs',
       uploadDaemon: async (_alias, remotePath, localPath) => {
