@@ -12,7 +12,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { WebSocket } from 'ws'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { makeRoutes, type SshRoutes } from '../../src/ssh/routes.ts'
 import { HostStore } from '../../src/ssh/store.ts'
 import { Vault } from '../../src/ssh/vault.ts'
@@ -226,9 +226,22 @@ function closeServer(server: Server): Promise<void> {
   return new Promise<void>((resolve) => { server.close(() => resolve()) })
 }
 
-function randomSuffix(): string {
-  return Math.random().toString(16).slice(2, 10)
-}
+  function randomSuffix(): string {
+    return Math.random().toString(16).slice(2, 10)
+  }
+
+  /** A fresh store containing the host alias used by upload route tests via
+   *  startRouteServer (the shared server's store is populated per describe). */
+  function hostStoreWithWeb01(): HostStore {
+    const fresh = new HostStore(join(dir, `hosts-${randomSuffix()}.json`))
+    fresh.create({
+      alias: 'web-01',
+      host: '10.0.0.1',
+      user: 'root',
+      auth: { kind: 'password', password: 'pw' },
+    })
+    return fresh
+  }
 
 /**
  * Send a raw HTTP/1.1 POST with a DECLARED oversized Content-Length, then
@@ -408,6 +421,35 @@ describe('hosts CRUD (one handler per path)', () => {
 })
 
 describe('upload', () => {
+  beforeEach(() => {
+    if (store.find('web-01') === undefined) {
+      store.create({
+        alias: 'web-01',
+        host: '10.0.0.1',
+        user: 'root',
+        auth: { kind: 'password', password: 'pw' },
+      })
+    }
+  })
+
+  it('rejects an unknown alias and a relative remotePath before staging the body', async () => {
+    const beforeUploaded = stub.uploadedPaths.length
+    const unknown = await fetch('http://127.0.0.1:' + port + SSH_API.upload + '?alias=ghost&remotePath=/tmp/x', {
+      method: 'POST',
+      body: 'payload',
+    })
+    expect(unknown.status).toBe(404)
+    await expect(unknown.json()).resolves.toMatchObject({ error: expect.stringContaining('unknown SSH host') })
+
+    const relative = await fetch('http://127.0.0.1:' + port + SSH_API.upload + '?alias=web-01&remotePath=relative/path', {
+      method: 'POST',
+      body: 'payload',
+    })
+    expect(relative.status).toBe(400)
+    await expect(relative.json()).resolves.toMatchObject({ error: expect.stringContaining('absolute remote path') })
+    expect(stub.uploadedPaths).toHaveLength(beforeUploaded)
+  })
+
   it('streams progress and result frames as NDJSON', async () => {
     stub.uploadBytes = 7
     const res = await fetch('http://127.0.0.1:' + port + SSH_API.upload + '?alias=web-01&remotePath=/tmp/x.txt', {
@@ -441,6 +483,7 @@ describe('upload', () => {
   })
 
   it('carries the interactive gate machine code on the streamed failure frame (B-14)', async () => {
+    const removedBefore = stub.removedPaths.length
     stub.uploadError = new NeedsPasswordError('web-01', 'password')
     const res = await fetch('http://127.0.0.1:' + port + SSH_API.upload + '?alias=web-01&remotePath=/tmp/x.txt', {
       method: 'POST',
@@ -449,6 +492,20 @@ describe('upload', () => {
     const lines = (await res.text()).split('\n').filter(Boolean).map(line => JSON.parse(line) as Record<string, unknown>)
     const result = lines.find(line => line.type === 'result')
     expect(result).toMatchObject({ ok: false, code: 'NEEDS_PASSWORD', secret: 'password' })
+    // A connection-level failure must not trigger a second connect via rm().
+    expect(stub.removedPaths).toHaveLength(removedBefore)
+  })
+
+  it('does not call engine.rm after an upload timeout/connect failure', async () => {
+    const removedBefore = stub.removedPaths.length
+    stub.uploadError = new Error('connect ECONNREFUSED 10.0.0.1:22')
+    const res = await fetch('http://127.0.0.1:' + port + SSH_API.upload + '?alias=web-01&remotePath=/tmp/x.txt', {
+      method: 'POST',
+      body: 'payload',
+    })
+    const lines = (await res.text()).split('\n').filter(Boolean).map(line => JSON.parse(line) as Record<string, unknown>)
+    expect(lines.find(line => line.type === 'result')).toMatchObject({ ok: false })
+    expect(stub.removedPaths).toHaveLength(removedBefore)
   })
 
   it('aborts engine upload on response close and removes the remote partial', async () => {
@@ -464,7 +521,7 @@ describe('upload', () => {
       }
     }
     const blocking = new BlockingUploadEngine()
-    const running = await startRouteServer({ engine: engine(blocking) })
+    const running = await startRouteServer({ engine: engine(blocking), store: hostStoreWithWeb01() })
     try {
       const controller = new AbortController()
       const response = await fetch('http://127.0.0.1:' + running.port + SSH_API.upload + '?alias=web-01&remotePath=/tmp/cancel.bin', {
@@ -650,7 +707,7 @@ describe('terminal upgrade', () => {
 describe('upload size limit (B-13)', () => {
   it('rejects a DECLARED oversize Content-Length with 413 + connection close, without consuming the body', async () => {
     const limitedStub = new StubEngine()
-    const limited = await startRouteServer({ engine: engine(limitedStub), uploadLimitBytes: 64 })
+    const limited = await startRouteServer({ engine: engine(limitedStub), uploadLimitBytes: 64, store: hostStoreWithWeb01() })
     try {
       const reply = await declaredOversizeRaw(
         limited.port,

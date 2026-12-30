@@ -28,8 +28,12 @@ class StubEngine {
   execResult: ExecResult = { success: true, exitCode: 0, timedOut: false, stdout: 'hello out', stderr: '', durationMs: 5 }
   tunnelStartError: Error | undefined
   tunnelExists = true
-  uploadedLocalPath: string | undefined
-  downloadedLocalPath: string | undefined
+    uploadedLocalPath: string | undefined
+    downloadedLocalPath: string | undefined
+    lastExecOptions: unknown
+    uploadSignal: AbortSignal | undefined
+    downloadSignal: AbortSignal | undefined
+    clusterOptions: unknown
 
   list(): SshHostSummary[] {
     return this.hosts
@@ -37,21 +41,25 @@ class StubEngine {
   find(): SshHostSummary | undefined {
     return undefined
   }
-  async exec(_alias: string, _command: string, _timeoutMs?: number): Promise<ExecResult> {
-    if (this.execFailure !== undefined) throw this.execFailure
-    return this.execResult
-  }
-  async cluster(): Promise<unknown[]> {
-    return []
-  }
-  async upload(_alias: string, localPath: string): Promise<{ bytes: number; files: number }> {
-    this.uploadedLocalPath = localPath
-    return { bytes: 12, files: 1 }
-  }
-  async download(_alias: string, _remotePath: string, localPath: string): Promise<{ bytes: number }> {
-    this.downloadedLocalPath = localPath
-    return { bytes: 34 }
-  }
+    async exec(_alias: string, _command: string, options?: unknown): Promise<ExecResult> {
+      this.lastExecOptions = options
+      if (this.execFailure !== undefined) throw this.execFailure
+      return this.execResult
+    }
+    async cluster(options?: unknown): Promise<unknown[]> {
+      this.clusterOptions = options
+      return []
+    }
+    async upload(_alias: string, localPath: string, _remotePath?: string, _recursive?: boolean, _progress?: unknown, signal?: AbortSignal): Promise<{ bytes: number; files: number }> {
+      this.uploadedLocalPath = localPath
+      this.uploadSignal = signal
+      return { bytes: 12, files: 1 }
+    }
+    async download(_alias: string, _remotePath: string, localPath: string, _progress?: unknown, signal?: AbortSignal): Promise<{ bytes: number }> {
+      this.downloadedLocalPath = localPath
+      this.downloadSignal = signal
+      return { bytes: 34 }
+    }
   listTunnels(): TunnelInfo[] {
     return []
   }
@@ -74,10 +82,13 @@ const engine = (stub: StubEngine): SshEngine => stub as unknown as SshEngine
 
 /** ToolDefinition.execute needs a ToolRunContext. Transfer tests attach the
  * invoking session's validated cwd through the same structural path as DSH. */
-function run(tool: ToolDefinition, args: Record<string, unknown>, cwd?: string): Promise<Record<string, unknown>> {
-  const exec = cwd === undefined ? {} : { agent: { session: { header: { cwd } } } }
-  return tool.execute(args, exec as never) as Promise<Record<string, unknown>>
-}
+  function run(tool: ToolDefinition, args: Record<string, unknown>, cwd?: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
+    const exec = {
+      ...(cwd === undefined ? {} : { agent: { session: { header: { cwd } } } }),
+      ...(signal === undefined ? {} : { signal }),
+    }
+    return tool.execute(args, exec as never) as Promise<Record<string, unknown>>
+  }
 
 function render(tool: ToolDefinition, value: unknown): string {
   const blocks = tool.output.render({}, value as never)
@@ -324,6 +335,31 @@ describe('ssh_upload / ssh_download local workspace boundary', () => {
       expect(stub.downloadedLocalPath).toBeUndefined()
     } finally {
       rmSync(base, { recursive: true, force: true })
+    }
+  })
+
+  it('forwards exec.signal to ssh_exec, ssh_upload, ssh_download and ssh_cluster', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'hardssh-tool-signal-'))
+    try {
+      const source = join(root, 'source.txt')
+      const destination = join(root, 'download.txt')
+      writeFileSync(source, 'payload')
+      const stub = new StubEngine()
+      const signal = new AbortController().signal
+
+      await run(sshExecTool(engine(stub)), { alias: 'web-01', command: 'true', timeoutMs: 1234 }, undefined, signal)
+      expect(stub.lastExecOptions).toMatchObject({ timeoutMs: 1234, signal })
+
+      await run(sshUploadTool(engine(stub)), { alias: 'web-01', localPath: source, remotePath: '/tmp/b' }, root, signal)
+      expect(stub.uploadSignal).toBe(signal)
+
+      await run(sshDownloadTool(engine(stub)), { alias: 'web-01', remotePath: '/tmp/b', localPath: destination }, root, signal)
+      expect(stub.downloadSignal).toBe(signal)
+
+      await run(sshClusterTool(engine(stub)), { command: 'true' }, undefined, signal)
+      expect(stub.clusterOptions).toMatchObject({ command: 'true', signal })
+    } finally {
+      rmSync(root, { recursive: true, force: true })
     }
   })
 })

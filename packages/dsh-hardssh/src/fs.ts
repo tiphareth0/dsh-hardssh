@@ -22,7 +22,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { anchorRoot, isPathUnderAnchor } from './ledger.ts'
 import { vaultDirectory, legacyVaultPath } from './ssh/vault.ts'
-import { WFS_NAMESPACE_MARKER, SwitchFileSystem, type WorkspaceWorld } from './switch/switch-fs.ts'
+import { SwitchFileSystem, type WorkspaceWorld } from './switch/switch-fs.ts'
 import type { WorkspaceCore } from './runtime/workspace-core.ts'
 import type { WorkspaceRecord } from './base/model.ts'
 import { bindHardsshHealthFeature } from './runtime/health.ts'
@@ -61,7 +61,9 @@ export function genericFsWorldFor(
   if (backend === undefined) throw new Error(`fs-workspace: workspace '${record.id}' provides no workspace.fs capability`)
   return {
     backend,
-    namespace: `${WFS_NAMESPACE_MARKER}${record.id.toLowerCase()}/`,
+      // Encode through the router's codec so IDs differing only by case stay
+      // distinct and resolveRoute() decodes the exact same workspace.
+      namespace: core.router.codec.encode({ workspaceId: record.id, path: '' }),
     anchorPath: record.anchor.path,
     remoteRoot: record.location.root,
   }
@@ -81,7 +83,7 @@ export function genericFsWorldForNamespace(core: WorkspaceCore, namespace: strin
   if (backend === undefined) throw new Error(`fs-workspace: workspace '${record.id}' provides no workspace.fs capability`)
   return {
     backend,
-    namespace: `${WFS_NAMESPACE_MARKER}${record.id.toLowerCase()}/`,
+      namespace: core.router.codec.encode({ workspaceId: record.id, path: '' }),
     anchorPath: record.anchor.path,
     remoteRoot: record.location.root,
   }

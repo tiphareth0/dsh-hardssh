@@ -95,20 +95,69 @@ describe('parseSshConfigText', () => {
     expect(read.skipped).toEqual([{ pattern: 'a b', reason: 'wildcard' }])
   })
 
-  it('keeps duplicate blocks addressable and lets the map take the earliest', () => {
+    it('keeps duplicate blocks addressable and lets the map take the earliest', () => {
     const path = tempConfig('Host dup\nHostName first\n\nHost dup\nHostName second\n')
     expect(readSshConfig(path).hosts.map(host => host.host)).toEqual(['first', 'second'])
-    expect(sshConfigHostMap(path).get('dup')?.host).toBe('first')
-  })
+      expect(sshConfigHostMap(path).get('dup')?.host).toBe('first')
+    })
+
+    it('accepts Key=Value syntax, first value wins, and strips double quotes from paths', () => {
+      const read = parseSshConfigText([
+        'Host=gpu',
+        'HostName=first.example',
+        'HostName second.example',
+        'Port=2222',
+        'User="alice"',
+        'IdentityFile="~/.ssh/key with space"',
+        'IdentityFile "~/.ssh/second"',
+        'ProxyJump=bastion',
+      ].join('\n'))
+      expect(read.hosts).toEqual([{
+        alias: 'gpu',
+        host: 'first.example',
+        port: 2222,
+        user: 'alice',
+        identityFile: '~/.ssh/key with space',
+        proxyJump: ['bastion'],
+      }])
+    })
+
+    it('uses USERNAME (not USER/root) as the Windows default user', () => {
+      if (process.platform !== 'win32') return
+      const savedUsername = process.env.USERNAME
+      const savedUser = process.env.USER
+      process.env.USERNAME = 'win-default-user'
+      process.env.USER = 'ignored-posix-user'
+      try {
+        const read = parseSshConfigText('Host win\nHostName win.example\n')
+        expect(read.hosts[0]!.user).toBe('win-default-user')
+      } finally {
+        if (savedUsername === undefined) delete process.env.USERNAME
+        else process.env.USERNAME = savedUsername
+        if (savedUser === undefined) delete process.env.USER
+        else process.env.USER = savedUser
+      }
+    })
 })
 
-describe('readSshConfig', () => {
-  it('treats a missing file as an empty source, not an error', () => {
+  describe('readSshConfig', () => {
+    it('treats a missing file as an empty source, not an error', () => {
     const missing = join(mkdtempSync(join(tmpdir(), 'dsh-sshconfig-missing-')), 'config')
     created.push(missing)
     expect(readSshConfig(missing)).toEqual({ hosts: [], skipped: [] })
-    expect(sshConfigHostMap(missing).size).toBe(0)
-  })
+      expect(sshConfigHostMap(missing).size).toBe(0)
+    })
+
+    it('caches a parse by mtime and re-reads the file after a change', async () => {
+      const path = tempConfig('Host a\nHostName one.example\n')
+      expect(readSshConfig(path).hosts[0]!.host).toBe('one.example')
+      writeFileSync(path, 'Host a\nHostName two.example\n')
+      // Force a distinct mtime even on filesystems with coarse timestamps.
+      const { utimesSync } = await import('node:fs')
+      const future = new Date(Date.now() + 5000)
+      utimesSync(path, future, future)
+      expect(readSshConfig(path).hosts[0]!.host).toBe('two.example')
+    })
 
   it('maps every addressable host by alias', () => {
     const path = tempConfig('Host a\nHostName a.example\n\nHost b\nHostName b.example\n')

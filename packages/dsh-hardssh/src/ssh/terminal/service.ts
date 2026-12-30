@@ -89,29 +89,47 @@ export class TerminalService {
   async openShell(alias: string, size: { cols: number; rows: number }): Promise<ShellSession> {
     // The shell is a long-lived exclusive stream: use its own connection so
     // closing it can never tear down a pooled exec/tunnel sharing the alias.
-    const { stream, teardown } = await this.openStandaloneChannel(alias, (client, callback) => {
-      client.shell({ term: 'xterm-256color', cols: size.cols, rows: size.rows }, callback)
-    })
-    const session: ShellSession = {
-      send: (data) => { try { stream.write(data) } catch { /* channel gone */ } },
-      resize: (cols, rows) => { try { stream.setWindow(rows, cols, rows, cols) } catch { /* channel gone */ } },
-      signal: (name) => { try { stream.signal(name) } catch { /* channel gone */ } },
+      const { stream, teardown } = await this.openStandaloneChannel(alias, (client, callback) => {
+        client.shell({ term: 'xterm-256color', cols: size.cols, rows: size.rows }, callback)
+      })
+      // The channel can close before the caller attaches onExit (e.g. the
+      // remote shell exits immediately). Buffer the outcome and deliver it as
+      // soon as the listener is assigned.
+      let exitListener: ShellSession['onExit']
+      let exitRecord: { code: number | null; error?: string } | undefined
+      let exitDelivered = false
+      const deliverExit = (): void => {
+        if (exitDelivered || exitRecord === undefined || exitListener === undefined) return
+        exitDelivered = true
+        exitListener(exitRecord.code, exitRecord.error)
+      }
+      const finish = (code: number | null, error?: string): void => {
+        if (exitRecord !== undefined) return
+        exitRecord = error === undefined ? { code } : { code, error }
+        teardown()
+        deliverExit()
+      }
+      const session: ShellSession = {
+        send: (data) => { try { stream.write(data) } catch { /* channel gone */ } },
+        resize: (cols, rows) => { try { stream.setWindow(rows, cols, 0, 0) } catch { /* channel gone */ } },
+        signal: (name) => { try { stream.signal(name) } catch { /* channel gone */ } },
       close: () => {
         try { stream.close() } catch { /* channel gone */ }
         teardown()
       },
-      pause: () => { try { stream.pause() } catch { /* channel gone */ } },
-      resume: () => { try { stream.resume() } catch { /* channel gone */ } },
-    }
-    stream.on('data', (chunk: Buffer) => { session.onData?.(chunk) })
-    stream.on('close', (code: number | null) => {
-      teardown()
-      session.onExit?.(code)
-    })
-    stream.on('error', (streamError: Error) => {
-      teardown()
-      session.onExit?.(null, streamError instanceof Error ? streamError.message : String(streamError))
-    })
+        pause: () => { try { stream.pause() } catch { /* channel gone */ } },
+        resume: () => { try { stream.resume() } catch { /* channel gone */ } },
+        get onExit() { return exitListener },
+        set onExit(listener) {
+          exitListener = listener
+          deliverExit()
+        },
+      }
+      stream.on('data', (chunk: Buffer) => { session.onData?.(chunk) })
+      stream.on('close', (code: number | null) => { finish(code) })
+      stream.on('error', (streamError: Error) => {
+        finish(null, streamError instanceof Error ? streamError.message : String(streamError))
+      })
     return session
   }
 

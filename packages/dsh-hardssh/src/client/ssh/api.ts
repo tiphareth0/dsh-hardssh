@@ -509,12 +509,16 @@ export class SshApi {
   }
 
   /** Confirm (trust) or reset (forget) one alias's host key. */
-  async hostKeyAction(alias: string, action: KnownHostAction): Promise<void> {
-    const response = await fetch(SSH_API.knownHosts, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ alias, action }),
-    })
+    async hostKeyAction(alias: string, action: KnownHostAction, fingerprintSha256?: string): Promise<void> {
+      const response = await fetch(SSH_API.knownHosts, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          alias,
+          action,
+          ...(fingerprintSha256 === undefined ? {} : { fingerprintSha256 }),
+        }),
+      })
     await readJson<{ ok: true }>(response)
   }
 

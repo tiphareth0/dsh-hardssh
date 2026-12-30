@@ -75,6 +75,30 @@ describe('capability tool-ops resolver (generic seam)', () => {
     await core.closeAll()
   })
 
+  it('skips a dangling or out-of-root symlink entry instead of failing the whole listDir', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tool-ops-list-tolerance-'))
+    const { resolver, core, anchor, fake } = await makeResolver(dir)
+    fake.seedFile('/srv/app/broken-link', 'x')
+    fake.seedFile('/srv/app/escape-link', 'y')
+    const original = fake.realpaths.bind(fake)
+    fake.realpaths = async (alias, paths, signal) => {
+      if (paths.includes('/srv/app/broken-link')) throw new Error('no such file: dangling symlink')
+      if (paths.includes('/srv/app/escape-link')) {
+        return paths.map(path => path === '/srv/app/escape-link' ? '/etc/passwd' : path)
+      }
+      return original(alias, paths, signal)
+    }
+
+    const bound = await resolver(anchor)
+    expect(bound).not.toBeNull()
+    const entries = await bound!.ops.listDir('/srv/app')
+    const names = entries.map(entry => entry.name)
+    expect(names).toContain('src')
+    expect(names).not.toContain('broken-link')
+    expect(names).not.toContain('escape-link')
+    await core.closeAll()
+  })
+
   it('runs glob and content-grep through workspace.search', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'tool-ops-'))
     const { resolver, core, anchor } = await makeResolver(dir)

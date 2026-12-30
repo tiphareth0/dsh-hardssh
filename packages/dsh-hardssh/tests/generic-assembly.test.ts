@@ -345,6 +345,25 @@ describe('generic fs/subprocess seams (fake engine)', () => {
 
     await generic.core.closeAll()
   })
+
+  it('encodes mixed-case workspace ids without lowercasing them in the namespace', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'generic-seam-mixed-case-'))
+    const anchor = join(dir, 'ssh-anchor')
+    mkdirSync(anchor, { recursive: true })
+    const record: SshWorkspaceRecord = {
+      id: 'WsUpper123', title: 'proj', alias: 'host', remoteRoot: '/srv/app', anchorPath: anchor, createdAt: '2025-01-01T00:00:00.000Z',
+    }
+    const generic = await makeGenericCore(dir, record)
+
+    const world = genericFsWorldFor(generic.core, anchor, [dir])
+    expect(world?.namespace).toBe('wfs://WsUpper123/')
+    // The exact encoded namespace resolves the same workspace ...
+    expect(genericFsWorldForNamespace(generic.core, world!.namespace)?.remoteRoot).toBe('/srv/app')
+    // ... while a lowercased spelling is a different (unknown) workspace.
+    expect(genericFsWorldForNamespace(generic.core, 'wfs://wsupper123/')).toBeUndefined()
+
+    await generic.core.closeAll()
+  })
 })
 
 describe('anchor-window probes answer NOT FOUND (regression: a run aborted with fs-ssh … fail closed)', () => {

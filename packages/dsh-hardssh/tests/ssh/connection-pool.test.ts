@@ -95,6 +95,50 @@ describe('ConnectionPool cancellation', () => {
     lease.release()
     pool.invalidateAll()
   })
+
+  it('removes a broken record on client close so the next acquire reconnects instead of "is draining"', async () => {
+    const clients = [fakeClient(), fakeClient()]
+    const connect = vi.fn(async () => ({ client: clients[connect.mock.calls.length - 1]!, hops: [] }))
+    const pool = new ConnectionPool({ idleTimeoutMs: 60_000, connect })
+
+    const oldLease = await pool.acquire('host', { kind: 'operation' })
+    // The transport dies while the old lease is still held.
+    clients[0]!.emit('close')
+    expect(pool.liveAliases()).toEqual([])
+
+    // A concurrent acquire must trigger a fresh handshake, not reject with
+    // "SSH connection 'host' is draining".
+    const newLease = await pool.acquire('host', { kind: 'operation' })
+    expect(connect).toHaveBeenCalledTimes(2)
+    expect(newLease.client).toBe(clients[1])
+
+    // Releasing the old lease retires only the old transport; the replacement
+    // stays pooled (identity guard in disposeRecord).
+    oldLease.release()
+    expect((clients[0] as unknown as { end: ReturnType<typeof vi.fn> }).end).toHaveBeenCalledTimes(1)
+    expect((clients[1] as unknown as { end: ReturnType<typeof vi.fn> }).end).not.toHaveBeenCalled()
+    expect(pool.liveAliases()).toEqual(['host'])
+
+    newLease.release()
+    pool.invalidateAll()
+  })
+
+  it('removes a record immediately when a lease marks its transport broken', async () => {
+    const clients = [fakeClient(), fakeClient()]
+    const connect = vi.fn(async () => ({ client: clients[connect.mock.calls.length - 1]!, hops: [] }))
+    const pool = new ConnectionPool({ idleTimeoutMs: 60_000, connect })
+
+    const oldLease = await pool.acquire('host', { kind: 'operation' })
+    oldLease.markBroken(new Error('write failed'))
+    expect(pool.liveAliases()).toEqual([])
+    const newLease = await pool.acquire('host', { kind: 'operation' })
+    expect(connect).toHaveBeenCalledTimes(2)
+    expect(newLease.client).toBe(clients[1])
+
+    oldLease.release()
+    newLease.release()
+    pool.invalidateAll()
+  })
 })
 
 describe('ConnectionPool lease visibility', () => {

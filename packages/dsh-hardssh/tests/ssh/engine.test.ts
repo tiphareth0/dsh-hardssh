@@ -900,15 +900,16 @@ describe('host-key TOFU (Phase A)', () => {
     expect(record?.fingerprint).toMatch(/^SHA256:/)
 
     // Trust via the store, then connect succeeds.
-    khStore.trust('tofu-1')
+      khStore.trust('tofu-1', record!.fingerprint)
     const result = await tofuEngine.exec('tofu-1', 'echo hello')
     expect(result.success).toBe(true)
   })
 
   it('rejects a changed fingerprint (mismatch)', async () => {
-    addTofuHost('tofu-2')
-    await expect(tofuEngine.exec('tofu-2', 'echo hello')).rejects.toBeInstanceOf(HostKeyUnknownError)
-    khStore.trust('tofu-2')
+      addTofuHost('tofu-2')
+      await expect(tofuEngine.exec('tofu-2', 'echo hello')).rejects.toBeInstanceOf(HostKeyUnknownError)
+      const initialRecord = khStore.lookup('tofu-2')!
+      khStore.trust('tofu-2', initialRecord.fingerprint)
     await tofuEngine.exec('tofu-2', 'echo hello')
     // Tamper the stored fingerprint -> mismatch. Invalidate the pooled
     // connection so the next connect re-runs the hostVerifier against the
@@ -922,13 +923,13 @@ describe('host-key TOFU (Phase A)', () => {
   it('re-trusts after forget (key rotation path)', async () => {
     addTofuHost('tofu-3')
     await expect(tofuEngine.exec('tofu-3', 'echo hello')).rejects.toBeInstanceOf(HostKeyUnknownError)
-    khStore.trust('tofu-3')
+      khStore.trust('tofu-3', khStore.lookup('tofu-3')!.fingerprint)
     await tofuEngine.exec('tofu-3', 'echo hello')
     khStore.forget('tofu-3')
     tofuEngine.connections.invalidate('tofu-3', { mode: 'force' })
     await expect(tofuEngine.exec('tofu-3', 'echo hello')).rejects.toBeInstanceOf(HostKeyUnknownError)
     khStore.observe('tofu-3', { host: '127.0.0.1', port: server.port, keyType: 'ssh-ed25519', fingerprintSha256: server.hostKeyFingerprintSha256 })
-    khStore.trust('tofu-3')
+      khStore.trust('tofu-3', server.hostKeyFingerprintSha256)
     const result = await tofuEngine.exec('tofu-3', 'echo hello')
     expect(result.success).toBe(true)
   })

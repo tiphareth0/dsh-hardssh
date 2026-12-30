@@ -63,7 +63,10 @@ export class SshOutputCollector implements SubprocessOutputReader {
   private dropped = false
   private spillFd: number | undefined
   private spillFile: string | undefined
-  private spillDisabled: boolean
+    private spillDisabled: boolean
+    /** Sequential-cursor decoder: holds a trailing partial UTF-8 sequence between reads. */
+    private decoder = new TextDecoder('utf-8')
+    private decoderOffset = 0
 
   constructor(
     private readonly maxBytes: number,
@@ -101,17 +104,33 @@ export class SshOutputCollector implements SubprocessOutputReader {
     // continuation bytes of a character whose lead was just dropped. Align only
     // when THIS push trimmed: a chunk boundary on its own can legitimately fall
     // inside a character whose lead is still retained.
-    if (trimmed) this.retained -= alignWindowStart(this.chunks)
+      if (trimmed) {
+        this.retained -= alignWindowStart(this.chunks)
+        // The tail window now starts on a character boundary; any partial
+        // sequence buffered by the incremental decoder may have lost its lead.
+        this.decoder = new TextDecoder('utf-8')
+        this.decoderOffset = this.total
+      }
   }
 
   /** @inheritdoc */
   readFrom(fromByte: number): SubprocessOutputRead {
     const retained = Buffer.concat(this.chunks, this.retained)
     const windowStart = this.total - this.retained
-    const lossy = fromByte < windowStart
-    const start = lossy ? 0 : Math.min(retained.length, Math.max(0, fromByte - windowStart))
-    return {
-      text: retained.subarray(start).toString('utf8'),
+      const lossy = fromByte < windowStart
+      const start = lossy ? 0 : Math.min(retained.length, Math.max(0, fromByte - windowStart))
+      const slice = retained.subarray(start)
+      // Sequential readers (fromByte = previous nextOffset) share one persistent
+      // streaming decoder, so a multi-byte character split across chunks is held
+      // and emitted whole on the next read instead of becoming U+FFFD on each
+      // side of the boundary. Batch/independent reads decode from a fresh
+      // decoder and never disturb the sequential cursor.
+      const text = !lossy && fromByte === this.decoderOffset
+        ? this.decoder.decode(slice, { stream: true })
+        : new TextDecoder('utf-8').decode(slice)
+      if (!lossy && fromByte === this.decoderOffset) this.decoderOffset = this.total
+      return {
+        text,
       nextOffset: this.total,
       lossy,
       ...(this.spillFile !== undefined ? { spillPath: this.spillFile } : {}),

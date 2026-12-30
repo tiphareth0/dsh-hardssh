@@ -243,12 +243,16 @@ export class ConnectionPool implements SshConnectionService {
       closed: false,
     }
 
-    const breakRecord = (): void => {
-      record.broken = true
-      record.draining = true
+      const breakRecord = (): void => {
+        record.broken = true
+        record.draining = true
+        // Retire the active slot immediately so a new acquire() reconnects.
+        // Existing leases still own the record; disposeRecord's identity guard
+        // keeps their eventual cleanup from deleting the replacement.
+        if (this.records.get(alias) === record) this.records.delete(alias)
 
-      for (const lease of [...record.leases]) {
-        lease.markBroken()
+        for (const lease of [...record.leases]) {
+          lease.markBroken()
       }
 
       if (record.leases.size === 0) {
@@ -297,10 +301,11 @@ export class ConnectionPool implements SshConnectionService {
       markBroken: (_error?: unknown): void => {
         if (released || broken) return
 
-        broken = true
-        record.broken = true
-        record.draining = true
-      },
+          broken = true
+          record.broken = true
+          record.draining = true
+          if (this.records.get(alias) === record) this.records.delete(alias)
+        },
 
       release: (): void => {
         if (released) return

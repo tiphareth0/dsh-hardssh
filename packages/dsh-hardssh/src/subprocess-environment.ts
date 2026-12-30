@@ -132,10 +132,21 @@ const SHELL_BASENAMES = new Set(['pwsh', 'pwsh.exe', 'powershell', 'powershell.e
 export function spawnableShellFor(command: string | undefined): string | undefined {
   if (command === undefined || command === '') return undefined
   if (process.platform !== 'win32') return undefined
-  const base = command.replace(/\\/g, '/').split('/').pop()?.toLowerCase() ?? ''
-  if (!SHELL_BASENAMES.has(base)) return undefined
-  if (/windowsapps/i.test(command)) return windowsShellFallback(base.startsWith('cmd'))
-  return windowsShellFallback(base.startsWith('cmd'))
+    const base = command.replace(/\\/g, '/').split('/').pop()?.toLowerCase() ?? ''
+    if (!SHELL_BASENAMES.has(base)) return undefined
+    // A real shell path that already exists is spawnable as-is: preserve its
+    // exact spelling (e.g. the configured cmd.exe path) instead of resolving to
+    // a freshly cased fallback.
+    if (!/windowsapps/i.test(command)) {
+      try {
+        if (statSync(command).isFile()) return command
+      } catch {
+        // bare name / Store alias: fall through to the executable fallback
+      }
+    }
+    // Both a Store App Execution Alias and a bare shell name resolve to a real
+    // spawnable executable; cmd-style names prefer cmd.exe.
+    return windowsShellFallback(base.startsWith('cmd'))
 }
 
 export function sanitizeWindowsShell(shell: string | undefined): string | undefined {
@@ -159,7 +170,10 @@ export function sanitizeWindowsShell(shell: string | undefined): string | undefi
 export function sanitizeTerminalArgv(argv: readonly string[]): readonly string[] {
   const first = argv[0]
   if (first === undefined) return argv
-  const replacement = sanitizeWindowsShell(first) ?? spawnableShellFor(first)
+    // Try the shell-specific resolver FIRST: sanitizeWindowsShell() returns a
+    // bare `pwsh`/`powershell` unchanged, which would short-circuit `??` and
+    // never let spawnableShellFor() resolve it to a real executable.
+    const replacement = spawnableShellFor(first) ?? sanitizeWindowsShell(first)
   if (replacement === undefined || replacement === first) return argv
   // cmd.exe takes no `-NoLogo`-style flags; drop the PowerShell args in that case.
   const base = replacement.slice(replacement.lastIndexOf('\\') + 1).toLowerCase()

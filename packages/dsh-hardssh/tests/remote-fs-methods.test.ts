@@ -18,6 +18,7 @@ class FakeEngine {
   files = new Map<string, FakeFile>()
   dirs = new Set<string>(['/'])
   failRemove = false
+  commands: string[] = []
   // Realistic millisecond epoch: entryVersion rounds mtime to seconds.
   clock = 1_700_000_000_000
 
@@ -59,8 +60,17 @@ class FakeEngine {
     this.files.set(to, f)
   }
   async exec(_alias: string, command: string) {
+    this.commands.push(command)
     const ok = (stdout = '') => ({ success: true, exitCode: 0, stdout, stderr: '', timedOut: false, durationMs: 1 })
     if (command.startsWith('chmod ')) return ok()
+    // C5: exclusive placeholder creation via POSIX `set -C` noclobber.
+    const placeholder = /set -C; : > '([^']+)'/.exec(command)
+    if (placeholder !== null) {
+      const target = placeholder[1]!
+      if (this.files.has(target) || this.dirs.has(target)) return ok('exists')
+      this.files.set(target, { data: Buffer.alloc(0), mode: 0o600, mtime: this.clock })
+      return ok('created')
+    }
     if (command.includes('ln -T --')) {
       const m = /ln -T -- '([^']+)' '([^']+)'/.exec(command)
       if (m !== null) {
@@ -109,6 +119,31 @@ describe('SshFileSystem 0.4.0 contract methods', () => {
     const result = await fs.writeBytes(target, new Uint8Array([0, 1, 2, 13, 10]))
     expect(result.operation).toBe('create')
     expect(engine.files.get('/w/bin.dat')!.data).toEqual(Buffer.from([0, 1, 2, 13, 10]))
+  })
+
+  it('createIfAbsent publishes content through a POSIX noclobber placeholder, not ln -T', async () => {
+    const { fs, engine } = setup()
+    const target = await fs.resolve('/w/only.txt')
+    const created = await fs.writeText(target, 'fresh\n', { kind: 'createIfAbsent' })
+    expect(created.operation).toBe('create')
+    expect(engine.files.get('/w/only.txt')!.data.toString()).toBe('fresh\n')
+    expect(engine.commands.some(command => command.includes('ln -T'))).toBe(false)
+    expect(engine.commands.some(command => command.includes('set -C; : >'))).toBe(true)
+
+    // An existing target is refused before it can be overwritten.
+    const existingTarget = await fs.resolve('/w/only.txt')
+    await expect(fs.writeText(existingTarget, 'clobber\n', { kind: 'createIfAbsent' }))
+      .rejects.toMatchObject({ code: 'FS_NOT_OBSERVED' })
+    expect(engine.files.get('/w/only.txt')!.data.toString()).toBe('fresh\n')
+  })
+
+  it('does not chmod the staged file to 0000 when the server reports mode 0', async () => {
+    const { fs, engine } = setup()
+    engine.files.set('/w/zero.txt', { data: Buffer.from('old\n'), mode: 0, mtime: engine.clock })
+    const target = await fs.resolve('/w/zero.txt')
+    await fs.writeText(target, 'new\n')
+    expect(engine.files.get('/w/zero.txt')!.data.toString()).toBe('new\n')
+    expect(engine.commands.some(command => command.startsWith('chmod '))).toBe(false)
   })
 
   it('patchText applies hunks, preserves CRLF, and reports FS_PATCH_MISMATCH / FS_STALE_VERSION', async () => {

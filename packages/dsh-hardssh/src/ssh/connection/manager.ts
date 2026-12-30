@@ -1038,7 +1038,6 @@ export class ConnectionManager {
   async connectChain(entry: SshHostEntry, signal?: AbortSignal): Promise<{ client: Client; hops: Client[] }> {
     const hops: Client[] = []
     let sock: ConnectConfig['sock']
-    const chain = entry.proxyJump
     // Defensive cycle guard: the store validates on create/update, but the
     // JSON file can be hand-edited — a loop here would open hop connections
     // forever. Follow the live store's full hop graph from this entry.
@@ -1053,6 +1052,21 @@ export class ConnectionManager {
       for (const next of hopEntry.proxyJump) walk(next, [...path, alias])
     }
     walk(entry.alias, [])
+    // Expand each direct jump host's OWN ProxyJump chain first, so a jump host
+    // that itself needs a bastion is reached through that bastion. The list is
+    // ordered leaf-first: every entry is reached through the previous socket.
+    const chain: string[] = []
+    const expanded = new Set<string>()
+    const expand = (alias: string): void => {
+      if (expanded.has(alias)) return
+      expanded.add(alias)
+      const hopEntry = this.store.find(alias)
+      if (hopEntry !== undefined) {
+        for (const next of hopEntry.proxyJump) expand(next)
+      }
+      chain.push(alias)
+    }
+    for (const alias of entry.proxyJump) expand(alias)
     try {
       for (let index = 0; index < chain.length; index += 1) {
       signal?.throwIfAborted()
@@ -1203,7 +1217,10 @@ export class ConnectionManager {
     if (options.maxWorkers !== undefined && (!Number.isInteger(options.maxWorkers) || options.maxWorkers < 1)) {
       throw new Error('maxWorkers must be a positive integer')
     }
-    const workers = Math.min(this.opts.defaultMaxWorkers, options.maxWorkers ?? this.opts.defaultMaxWorkers, targets.length)
+      // Omitting maxWorkers keeps the configured default; supplying one is
+      // honoured up to a sane hard ceiling instead of being clamped to 8.
+      const requestedWorkers = options.maxWorkers ?? this.opts.defaultMaxWorkers
+      const workers = Math.min(requestedWorkers, 64, targets.length)
     // Pre-sized slots keep the result order aligned with the target order
     // regardless of which host finishes first.
     const results = new Array<ClusterResult>(targets.length)
@@ -1281,8 +1298,8 @@ export class ConnectionManager {
       }
       if (result.success) return { ok: true, latencyMs: result.durationMs }
       const detail = result.stderr.trim()
-      if (result.timedOut === true) {
-        return { ok: false, latencyMs: result.durationMs, error: 'probe timed out after 10000 ms' }
+        if (result.timedOut === true) {
+          return { ok: false, latencyMs: result.durationMs, error: `probe timed out after ${this.opts.probeTimeoutMs} ms` }
       }
       if (result.exitCode === null) {
         return {

@@ -143,14 +143,24 @@ export class SftpService {
   return this.access.withClient(alias, async (client) => {
     const sftp = await this.sftpFor(client)
     const stat = statSync(local)
+    // Ensure each remote parent directory at most once per upload. Recursive
+    // uploads used to create only the root and rely on fastPut to invent missing
+    // intermediate directories, which SFTP does not do.
+    const ensured = new Set<string>()
+    const ensureDir = async (dir: string): Promise<void> => {
+      const key = dir.replace(/\/+$/, '') || '/'
+      if (ensured.has(key)) return
+      await this.ensureRemoteDir(sftp, key)
+      ensured.add(key)
+    }
     let files: string[]
     if (stat.isDirectory()) {
       if (!recursive) throw new Error(`'${localPath}' is a directory —enable recursive upload`)
       files = walkLocalDir(local)
-      await this.ensureRemoteDir(sftp, remotePath)
+      await ensureDir(remotePath)
     } else {
       files = ['']
-      await this.ensureRemoteDir(sftp, dirname(remotePath))
+      await ensureDir(posix.dirname(remotePath))
     }
     let bytes = 0
     for (const rel of files) {
@@ -158,6 +168,7 @@ export class SftpService {
       // Remote paths always use forward slashes; normalize any OS separators.
       const remoteRel = rel.split(/[\\/]/).join('/')
       const dst = rel === '' ? remotePath : remotePath.replace(/\/$/, '') + '/' + remoteRel
+      await ensureDir(posix.dirname(dst))
       await this.fastPut(sftp, src, dst, onProgress)
       bytes += statSync(src).size
     }
@@ -420,8 +431,16 @@ async readStream(
     throw lastError instanceof Error ? lastError : new Error(String(lastError))
   }
 
+  let sftpEntry: SftpCacheEntry | undefined
+  let sftpEntryLeft = false
+  const leaveSftpEntry = (): void => {
+    if (sftpEntryLeft) return
+    sftpEntryLeft = true
+    this.leave(sftpEntry)
+  }
   try {
     const sftp = await this.sftpFor(lease.client)
+    sftpEntry = this.enter(sftp)
     const options = range === undefined
       ? undefined
       : { start: range.offset, end: range.offset + range.length - 1 }
@@ -451,6 +470,7 @@ async readStream(
       stream.removeListener('end', release)
       stream.removeListener('close', release)
       stream.removeListener('error', release)
+      leaveSftpEntry()
       lease.release()
     }
 
@@ -478,6 +498,7 @@ async readStream(
   } catch (error) {
     // Covers both caching/opening the SFTP subsystem and a synchronous
     // createReadStream failure; no stream escaped, ownership ends here.
+    leaveSftpEntry()
     lease.release()
     throw error
   }
@@ -493,55 +514,76 @@ async readFile(alias: string, remotePath: string, maxBytes?: number, signal?: Ab
   const limit = Math.min(requestedLimit, this.sftpOpts.maxReadFileBytes)
   return this.access.withClient(alias, async (client) => {
     const sftp = await this.sftpFor(client)
-    const attrs = await this.sftpStat(sftp, remotePath)
-    if (attrs.isDirectory()) throw new Error(`'${remotePath}' is a directory`)
-    if (attrs.size > limit) throw new Error(`remote file exceeds the ${limit}-byte read limit: ${remotePath}`)
-    const chunks: Buffer[] = []
-    let total = 0
-    let readStream: import('node:stream').Readable | undefined
-    await new Promise<void>((resolve, reject) => {
-      readStream = sftp.createReadStream(remotePath) as unknown as import('node:stream').Readable
-      let settled = false
-      let idleTimer: NodeJS.Timeout | undefined
-      const clearIdle = (): void => {
-        if (idleTimer !== undefined) clearTimeout(idleTimer)
-      }
-      const fail = (error: Error): void => {
-        if (settled) return
-        settled = true
-        clearIdle()
-        reject(error)
-      }
-      const armIdle = (): void => {
-        clearIdle()
-        idleTimer = setTimeout(() => {
-          if (settled) return
-          fail(new Error(`remote read made no progress for ${this.sftpOpts.sftpReadTimeoutMs}ms: ${remotePath}`))
-          try { readStream?.destroy() } catch { /* already closed */ }
-        }, this.sftpOpts.sftpReadTimeoutMs)
-        idleTimer.unref?.()
-      }
-      readStream.on('data', (chunk: Buffer) => {
-        if (settled) return
-        armIdle()
-        total += chunk.length
-        if (total > limit) {
-          fail(new Error(`remote file exceeded the ${limit}-byte read limit while streaming: ${remotePath}`))
-          try { readStream?.destroy() } catch { /* already closed */ }
-          return
+    const entry = this.enter(sftp)
+    try {
+      const attrs = await this.sftpStat(sftp, remotePath)
+      if (attrs.isDirectory()) throw new Error(`'${remotePath}' is a directory`)
+      if (attrs.size > limit) throw new Error(`remote file exceeds the ${limit}-byte read limit: ${remotePath}`)
+      const chunks: Buffer[] = []
+      let total = 0
+      let readStream: import('node:stream').Readable | undefined
+      await new Promise<void>((resolve, reject) => {
+        readStream = sftp.createReadStream(remotePath) as unknown as import('node:stream').Readable
+        let settled = false
+        let idleTimer: NodeJS.Timeout | undefined
+        let abortListener: (() => void) | undefined
+        const clearIdle = (): void => {
+          if (idleTimer !== undefined) clearTimeout(idleTimer)
         }
-        chunks.push(chunk)
+        const cleanup = (): void => {
+          clearIdle()
+          if (abortListener !== undefined) signal?.removeEventListener('abort', abortListener)
+        }
+        const fail = (error: Error): void => {
+          if (settled) return
+          settled = true
+          cleanup()
+          reject(error)
+        }
+        const onAbort = (): void => {
+          if (settled) return
+          const error = signal?.reason instanceof Error
+            ? signal.reason
+            : Object.assign(new Error('remote read aborted'), { name: 'AbortError' })
+          fail(error)
+          try { readStream?.destroy(error) } catch { /* already closed */ }
+        }
+        abortListener = onAbort
+        const armIdle = (): void => {
+          clearIdle()
+          idleTimer = setTimeout(() => {
+            if (settled) return
+            fail(new Error(`remote read made no progress for ${this.sftpOpts.sftpReadTimeoutMs}ms: ${remotePath}`))
+            try { readStream?.destroy() } catch { /* already closed */ }
+          }, this.sftpOpts.sftpReadTimeoutMs)
+          idleTimer.unref?.()
+        }
+        readStream.on('data', (chunk: Buffer) => {
+          if (settled) return
+          armIdle()
+          total += chunk.length
+          if (total > limit) {
+            fail(new Error(`remote file exceeded the ${limit}-byte read limit while streaming: ${remotePath}`))
+            try { readStream?.destroy() } catch { /* already closed */ }
+            return
+          }
+          chunks.push(chunk)
+        })
+        readStream.on('error', (error: Error) => { fail(error) })
+        readStream.on('end', () => {
+          if (settled) return
+          settled = true
+          cleanup()
+          resolve()
+        })
+        signal?.addEventListener('abort', onAbort, { once: true })
+        if (signal?.aborted === true) onAbort()
+        else armIdle()
       })
-      readStream.on('error', (error: Error) => { fail(error) })
-      readStream.on('end', () => {
-        if (settled) return
-        settled = true
-        clearIdle()
-        resolve()
-      })
-      armIdle()
-    })
-    return { content: Buffer.concat(chunks, total), mtime: attrs.mtime * 1000, size: attrs.size }
+      return { content: Buffer.concat(chunks, total), mtime: attrs.mtime * 1000, size: attrs.size }
+    } finally {
+      this.leave(entry)
+    }
   }, { signal })
 }
 
@@ -558,7 +600,7 @@ async writeFile(alias: string, remotePath: string, content: Buffer, expectedMtim
     // stalls must not have the channel rotated out from under it.
     const entry = this.enter(sftp)
     try {
-      await this.ensureRemoteDir(sftp, dirname(remotePath))
+      await this.ensureRemoteDir(sftp, posix.dirname(remotePath))
     if (expectedMtime !== undefined) {
       const attrs = await this.withTimeout(this.sftpStat(sftp, remotePath), this.sftpOpts.sftpOperationTimeoutMs, `remote write preflight stat timed out after ${this.sftpOpts.sftpOperationTimeoutMs}ms: ${remotePath}`)
       const current = attrs.mtime * 1000

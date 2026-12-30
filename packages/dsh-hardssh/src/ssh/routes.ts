@@ -218,6 +218,19 @@ function rejectUploadTooLarge(req: IncomingMessage, res: ServerResponse): void {
 }
 
 /**
+ * Whether an upload failure happened before any payload reached the remote
+ * (connect/auth/host-key/timeout), so calling engine.rm() only for cleanup
+ * would dial the host a second time. Caller cancellation is handled separately
+ * because an aborted transfer may still have created the partial file.
+ */
+function isUploadConnectivityFailure(error: unknown): boolean {
+  if (error instanceof NeedsPasswordError || error instanceof HostKeyUnknownError || error instanceof HostKeyMismatchError) return true
+  if (error instanceof Error && error.name === 'AbortError') return false
+  const message = error instanceof Error ? error.message : String(error)
+  return /not connected|connect(?:ion)?|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|handshake|alias '.*' not found|All configured authentication methods failed|timed? ?out|timeout|proxyJump/i.test(message)
+}
+
+/**
  * THE error mapper for the SSH route family (B-14): one status policy and one
  * body shape everywhere, so identical auth/TOFU failures are recognizable by
  * status + code no matter which endpoint produced them.
@@ -324,16 +337,20 @@ export function makeRoutes(deps: SshRoutesDeps): SshRoutes {
     disposePromise ??= (async (): Promise<void> => {
       disposed = true
       const live = [...terminals]
-      // A session may still be opening (openShell in flight): close it as
-      // soon as it lands so teardown does not leave an orphan SSH shell.
-      const opening = await Promise.allSettled(live.map(entry => entry.pending))
-      for (const settled of opening) {
-        if (settled.status === 'fulfilled') settled.value.close()
-      }
+      // Close every socket/session immediately and NEVER block on a pending
+      // openShell(): one stuck handshake must not delay teardown of the other
+      // terminals (or the WebSocketServer close below). The pending session is
+      // closed when it eventually lands, and the upgrade handler also closes it
+      // because its socket is already gone.
       for (const entry of live) {
         const session = entry.session
         entry.session = undefined
-        if (session !== undefined) session.close()
+        if (session !== undefined) {
+          try { session.close() } catch { /* already closed */ }
+        }
+        void entry.pending.then((opened) => {
+          try { opened.close() } catch { /* already closed */ }
+        }, () => undefined)
         const ws = entry.ws
         try {
           if (ws.readyState === WebSocket.OPEN) ws.close(1001, 'terminal server disposed')
@@ -523,6 +540,7 @@ export function makeRoutes(deps: SshRoutesDeps): SshRoutes {
         const body = await readJsonBody(req)
         const alias = typeof body?.alias === 'string' ? body.alias : ''
         const action = typeof body?.action === 'string' ? body.action : ''
+        const expectedFingerprint = typeof body?.fingerprintSha256 === 'string' ? body.fingerprintSha256 : ''
         if (alias === '' || (action !== 'trust' && action !== 'forget')) {
           writeJson(res, 400, { error: 'alias and action (trust|forget) are required' })
           return
@@ -530,7 +548,7 @@ export function makeRoutes(deps: SshRoutesDeps): SshRoutes {
         try {
           if (action === 'trust') {
             const entry = store.find(alias)
-            knownHosts.trust(alias, entry === undefined ? undefined : { host: entry.host, port: entry.port })
+            knownHosts.trust(alias, expectedFingerprint, entry === undefined ? undefined : { host: entry.host, port: entry.port })
           }
           else knownHosts.forget(alias)
           writeJson(res, 200, { ok: true })
@@ -849,6 +867,17 @@ export function makeRoutes(deps: SshRoutesDeps): SshRoutes {
           writeJson(res, 400, { error: 'alias and remotePath query parameters are required' })
           return
         }
+        // Validate alias existence and the remote path BEFORE honouring
+        // Content-Length or buffering a single body byte: an unknown host or
+        // a malformed path must never stage up to the 4 GiB upload limit.
+        if (store.find(alias) === undefined) {
+          writeJson(res, 404, { error: `unknown SSH host '${alias}'` })
+          return
+        }
+        if (remotePath === '' || !remotePath.startsWith('/') || /[\0\r\n]/.test(remotePath)) {
+          writeJson(res, 400, { error: `remotePath must be an absolute remote path (got '${remotePath}')` })
+          return
+        }
 
         // Content-Length is only a fast-reject path; never trust it as proof
         // the actual body is within the limit (chunked / under-declared).
@@ -904,6 +933,7 @@ export function makeRoutes(deps: SshRoutesDeps): SshRoutes {
         let remoteUploadStarted = false
         let commitStarted = false
         let committed = false
+        let skipRemoteCleanup = false
         const emit = (line: unknown): void => {
           if (responseClosed || res.destroyed || res.writableEnded) return
           try { res.write(`${JSON.stringify(line)}\n`) } catch { responseClosed = true }
@@ -928,6 +958,12 @@ export function makeRoutes(deps: SshRoutesDeps): SshRoutes {
           committed = true
           emit({ type: 'result', ok: true, transferredBytes: outcome.bytes })
         } catch (error) {
+          if (!commitStarted && !request.signal.aborted && isUploadConnectivityFailure(error)) {
+            // The upload never completed: a connect/auth failure means no
+            // remote partial exists, and engine.rm() would dial the host again
+            // just to fail the same way.
+            skipRemoteCleanup = true
+          }
           const body = request.signal.aborted
             ? commitStarted
               ? { error: 'upload connection closed after commit began; the remote result is unknown', code: 'RESULT_UNKNOWN' }
@@ -945,7 +981,7 @@ export function makeRoutes(deps: SshRoutesDeps): SshRoutes {
           // Abort may make engine.upload/rename reject before ssh2's late
           // callback. Retiring the connection plus best-effort removal ensures
           // neither local staging nor a remote partial remains owned by route.
-          if (remoteUploadStarted && !committed) {
+          if (remoteUploadStarted && !committed && !skipRemoteCleanup) {
             await engine.rm(alias, remotePartial, false).catch(() => undefined)
           }
           await removeStagingFile(tmp).catch(() => undefined)

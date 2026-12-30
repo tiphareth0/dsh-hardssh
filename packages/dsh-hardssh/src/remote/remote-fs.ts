@@ -414,13 +414,40 @@ export class SshFileSystem extends FileSystem {
       const displayPaths = listed.map(entry => posix.join(target.displayPath, entry.name))
       // One batch SFTP pass instead of one `realpath` exec per entry (P1-26);
       // symlink canonicalization is kept — target keys stay jail-safe.
-      const canonicalPaths = await this.engine.realpaths(alias, displayPaths, signal)
+      let canonicalPaths: Array<string | undefined>
+      try {
+        canonicalPaths = await this.engine.realpaths(alias, displayPaths, signal)
+      } catch (error: unknown) {
+        // One dangling/unresolvable entry must not make the whole directory
+        // unreadable. Resolve independently and later drop only the entries
+        // that still fail (never expose an escaped symlink target).
+        if (signal?.aborted === true) throw error
+        canonicalPaths = []
+        for (const displayPath of displayPaths) {
+          assertNotAborted(signal, 'list')
+          try {
+            const [resolved] = await this.engine.realpaths(alias, [displayPath], signal)
+            canonicalPaths.push(resolved)
+          } catch (entryError: unknown) {
+            if (signal?.aborted) throw entryError
+            canonicalPaths.push(undefined)
+          }
+        }
+      }
       const entries: FsDirEntry[] = []
       for (let i = 0; i < listed.length; i += 1) {
         const entry = listed[i]!
         const displayPath = displayPaths[i]!
-        const canonical = canonicalPaths[i]!
-        this.confine(canonical)
+        const canonical = canonicalPaths[i]
+        // A failed realpath or an out-of-root symlink target is skipped, not
+        // fatal; the listing simply omits an entry we cannot address safely.
+        if (canonical === undefined) continue
+        try {
+          this.confine(canonical)
+        } catch (error: unknown) {
+          if (error instanceof FsError) continue
+          throw error
+        }
         const stats = this.asStats({
           type: entry.type === 'dir' ? 'directory' : entry.type === 'file' ? 'file' : 'other',
           size: entry.size,
@@ -850,21 +877,31 @@ export class SshFileSystem extends FileSystem {
     const temporary = posix.join(stagingDirectory, 'content')
     let stagingCreated = false
     let published = false
+    let placeholderCreated = false
     try {
       await this.engine.mkdir(alias, stagingDirectory, signal)
       stagingCreated = true
       await this.engine.writeFile(alias, temporary, typeof content === 'string' ? Buffer.from(content, 'utf8') : Buffer.from(content), undefined, signal)
       assertNotAborted(signal, 'write')
-      const mode = existing === undefined ? 0o600 : existing.mode & 0o777
-      const chmod = await this.engine.exec(alias, `chmod ${mode.toString(8)} -- ${quoteShellArg(temporary)}`, { timeoutMs: 10_000, signal })
-      if (!chmod.success || chmod.exitCode !== 0) {
-        throw new Error(chmod.stderr || `chmod failed with exit code ${chmod.exitCode}`)
+      // Preserve the previous mode only when the server actually reported one.
+      // SFTP reports mode 0 when the attribute is absent; chmod'ing 0000 would
+      // make the published file unreadable.
+      const mode = existing === undefined ? 0o600 : existing.mode & 0o7777
+      if (mode !== 0) {
+        const chmod = await this.engine.exec(alias, `chmod ${mode.toString(8)} -- ${quoteShellArg(temporary)}`, { timeoutMs: 10_000, signal })
+        if (!chmod.success || chmod.exitCode !== 0) {
+          throw new Error(chmod.stderr || `chmod failed with exit code ${chmod.exitCode}`)
+        }
       }
       assertNotAborted(signal, 'write')
       if (createIfAbsent) {
+        // POSIX-portable exclusive creation: `set -C` (noclobber) makes the
+        // redirection fail atomically when the target exists, without GNU
+        // `ln -T` (absent on BSD/BusyBox/macOS). We then publish the staged
+        // content over the empty placeholder with an atomic rename.
         const publication = await this.engine.exec(
           alias,
-          `if ln -T -- ${quoteShellArg(temporary)} ${quoteShellArg(targetPath)}; then printf created; elif test -e ${quoteShellArg(targetPath)} || test -L ${quoteShellArg(targetPath)}; then printf exists; else exit 1; fi`,
+          `if (set -C; : > ${quoteShellArg(targetPath)}) 2>/dev/null; then printf created; elif test -e ${quoteShellArg(targetPath)} || test -L ${quoteShellArg(targetPath)}; then printf exists; else exit 1; fi`,
           { timeoutMs: 10_000, signal },
         )
         if (!publication.success || publication.exitCode !== 0) {
@@ -874,11 +911,10 @@ export class SshFileSystem extends FileSystem {
           throw new FsError(`cannot overwrite existing "${target.displayPath}" without reading it first`, 'FS_NOT_OBSERVED')
         }
         if (publication.stdout.trim() !== 'created') throw new Error('guarded create returned an invalid publication result')
-        published = true
-      } else {
-        await this.publishOverwrite(alias, temporary, targetPath, signal)
-        published = true
+        placeholderCreated = true
       }
+      await this.publishOverwrite(alias, temporary, targetPath, signal)
+      published = true
       // Publication is the commit point. Cancellation after it must not report
       // rollback while the target already contains the new content.
       await this.removeStaging(stagingDirectory)
@@ -888,6 +924,11 @@ export class SshFileSystem extends FileSystem {
       return entryVersion(committed, targetPath)
     } catch (error: unknown) {
       let cleanupError: unknown
+      if (placeholderCreated && !published) {
+        // Never leave the empty exclusive placeholder behind after a failed
+        // publish. Nothing else could have replaced it while we owned it.
+        try { await this.engine.rm(alias, targetPath, false) } catch (cleanup) { cleanupError = cleanup }
+      }
       if (stagingCreated) {
         try { await this.removeStaging(stagingDirectory) } catch (cleanup) { cleanupError = cleanup }
       }
@@ -920,8 +961,8 @@ export class SshFileSystem extends FileSystem {
    *  server that refuses to replace an existing target on BOTH paths (a few
    *  non-OpenSSH implementations) would still fail, so the POSIX shell
    *  `mv -f` — a same-directory rename(2), i.e. an atomic overwrite — is the
-   *  last resort, consistent with the existing `chmod` / `ln -T` shell
-   *  workarounds on this publish path. */
+   *  last resort, consistent with the existing `chmod` / noclobber placeholder
+   *  shell workarounds on this publish path. */
   private async publishOverwrite(alias: string, temporary: string, targetPath: string, signal?: AbortSignal): Promise<void> {
     try {
       await this.engine.rename(alias, temporary, targetPath, signal)

@@ -8,12 +8,13 @@
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { WorkspaceProviderRegistry } from '../../src/base/registry.ts'
 import { WorkspaceLedger } from '../../src/base/ledger.ts'
 import { LedgerWorkspaceRouter } from '../../src/base/ledger-router.ts'
 import { createLocalWorkspaceProvider } from '../../src/providers/local/provider.ts'
 import type { WorkspaceRecord } from '../../src/base/model.ts'
+import { WORKSPACE_PROVIDER_API_VERSION, type WorkspaceProvider } from '../../src/base/model.ts'
 
 function recordIn(dir: string, id: string): WorkspaceRecord {
   return {
@@ -22,13 +23,48 @@ function recordIn(dir: string, id: string): WorkspaceRecord {
     title: `ws ${id}`,
     provider: { id: 'local' },
     location: { kind: 'native', root: dir },
-    anchor: { path: join(dir, 'anchor'), mode: 'managed' },
+      anchor: { path: join(dir, `anchor-${id}`), mode: 'managed' },
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   }
 }
 
-describe('LedgerWorkspaceRouter', () => {
+  describe('LedgerWorkspaceRouter', () => {
+    it('isolates one workspace that fails to open during initialization and still becomes ready', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'router-degraded-'))
+      const ledger = new WorkspaceLedger(join(dir, 'ledger.json'), join(dir, 'anchors'))
+      const providers = new WorkspaceProviderRegistry()
+      providers.register(createLocalWorkspaceProvider())
+      const flaky: WorkspaceProvider = {
+        manifest: {
+          id: 'flaky',
+          version: '1.0.0',
+          apiVersion: WORKSPACE_PROVIDER_API_VERSION,
+          displayName: 'Flaky',
+          capabilities: [],
+        },
+        validate(record) {
+          if (record.id === 'bad') throw new Error('bad workspace root')
+        },
+        open() { throw new Error('open should not run for the rejected record') },
+      }
+      providers.register(flaky)
+      const good = recordIn(dir, 'good')
+      await ledger.create(good)
+      const bad = { ...recordIn(dir, 'bad'), provider: { id: 'flaky' } }
+      await ledger.create(bad)
+
+      const warn = vi.fn()
+      const router = new LedgerWorkspaceRouter(ledger, providers, { logger: { warn, error: vi.fn(), info: vi.fn(), debug: vi.fn() } })
+      await expect(router.initialize()).resolves.toBeUndefined()
+      expect(router.isReady()).toBe(true)
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("workspace 'bad' could not be opened"))
+      // The healthy workspace routes normally; the bad one is simply absent.
+      expect(router.fromAnchor(good.anchor!.path)?.workspaceId).toBe('good')
+      expect(router.fromNamespace('wfs://bad/x')).toBeUndefined()
+      await router.closeAll()
+    })
+
   it('routes a namespaced key to the owning connection (wfs format)', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'router-'))
     const ledger = new WorkspaceLedger(join(dir, 'ledger.json'), join(dir, 'anchors'))

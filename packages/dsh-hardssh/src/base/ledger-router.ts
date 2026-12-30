@@ -78,10 +78,21 @@ export class LedgerWorkspaceRouter implements WorkspaceRouter {
     this.reindex()
     this.ledgerDisposer = this.ledger.subscribe(change => this.handleLedgerChange(change))
     this.providerDisposer = this.providers.subscribe(change => this.handleProviderChange(change))
-    await Promise.all(records.map(async (record) => {
-      if (!this.providers.has(record.provider.id)) return
-      await this.openFor(record)
-    }))
+      await Promise.all(records.map(async (record) => {
+        if (!this.providers.has(record.provider.id)) return
+        try {
+          await this.openFor(record)
+        } catch (error) {
+          // One broken workspace (bad credential, dead host, provider error)
+          // must not keep every other workspace from becoming ready. Record
+          // the degradation; this workspace stays unopened and is retried on
+          // demand through openById/openByAnchor.
+          const message = error instanceof Error ? error.message : String(error)
+          const warning = `[dsh-hardssh] workspace '${record.id}' could not be opened during initialization: ${message}`
+          if (this.options.logger !== undefined) this.options.logger.warn(warning)
+          else console.warn(warning)
+        }
+      }))
     if (!this.closed) this.ready = true
   }
 

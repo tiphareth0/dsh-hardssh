@@ -65,8 +65,10 @@ export class SshSubprocessHandle implements SubprocessHandle {
   private graceTimer: NodeJS.Timeout | undefined
   private forceTimer: NodeJS.Timeout | undefined
   private resolveForced: ((outcome: SubprocessOutcome) => void) | undefined
-  private forceClosed = false
-  private settled = false
+    private forceClosed = false
+    private settled = false
+    private flushStdoutDecoder: (() => void) | undefined
+    private flushStderrDecoder: (() => void) | undefined
 
   constructor(
     private readonly engine: SshEngine,
@@ -170,9 +172,13 @@ export class SshSubprocessHandle implements SubprocessHandle {
     }
     if (this.stdin !== undefined && this.inputSink !== undefined) this.stdin.unpipe(this.inputSink)
     this.stdin?.destroy()
-    this.inputSink = undefined
-    this.inputErrorListener = undefined
-    this.stdout?.end()
+      this.inputSink = undefined
+      this.inputErrorListener = undefined
+      this.flushStdoutDecoder?.()
+      this.flushStderrDecoder?.()
+      this.flushStdoutDecoder = undefined
+      this.flushStderrDecoder = undefined
+      this.stdout?.end()
     this.stderr?.end()
     this.stdoutCollector?.seal()
     this.stderrCollector?.seal()
@@ -238,35 +244,52 @@ export class SshSubprocessHandle implements SubprocessHandle {
     })
   }
 
-  /** Route one stream through the engine's leak guard before it reaches the
-   *  consumer. Without this, a remote `bash`/subprocess channel bypassed the
-   *  redaction that every exec/cluster result already applies. Redaction is
-   *  exact-match over known secrets, so it is best-effort and may change byte
-   *  length — the same trade-off the PTY route documents. */
-  private redactBytes(data: Buffer): Buffer {
-    if (typeof this.engine.redact !== 'function') return data
-    const text = data.toString('utf8')
-    const safe = this.engine.redact(text)
-    return safe === text ? data : Buffer.from(safe, 'utf8')
-  }
-
-  private wireStdout(session: ExecSession): void {
-    const mode = this.spec.stdio.stdout
-    session.onData = (data: Buffer) => {
-      const safe = this.redactBytes(data)
-      if (mode === 'pipe') this.stdout?.write(safe)
-      else if (mode === 'inherit') process.stdout.write(safe)
-      else this.stdoutCollector?.push(safe)
+    private wireStdout(session: ExecSession): void {
+      const mode = this.spec.stdio.stdout
+      const write = (bytes: Buffer): void => {
+        if (mode === 'pipe') this.stdout?.write(bytes)
+        else if (mode === 'inherit') process.stdout.write(bytes)
+        else this.stdoutCollector?.push(bytes)
+      }
+      // Without a redactor there is nothing to decode-and-reencode: keep the
+      // byte-faithful fast path.
+      if (typeof this.engine.redact !== 'function') {
+        session.onData = (data: Buffer) => { write(data) }
+        return
+      }
+      // Persistent decoder per stream: a multi-byte character split across
+      // transport chunks is completed on the next chunk rather than becoming
+      // U+FFFD in both halves. The trailing partial sequence is flushed once at
+      // settle. Redaction is exact-match over known secrets and remains
+      // best-effort per decoded chunk (same trade-off as the PTY route).
+      const decoder = new TextDecoder('utf-8')
+      const emit = (text: string): void => {
+        if (text === '') return
+        const safe = this.engine.redact(text)
+        if (safe !== '') write(Buffer.from(safe, 'utf8'))
+      }
+      session.onData = (data: Buffer) => { emit(decoder.decode(data, { stream: true })) }
+      this.flushStdoutDecoder = () => { emit(decoder.decode()) }
     }
-  }
 
-  private wireStderr(session: ExecSession): void {
-    const mode = this.spec.stdio.stderr
-    session.onErrData = (data: Buffer) => {
-      const safe = this.redactBytes(data)
-      if (mode === 'pipe') this.stderr?.write(safe)
-      else if (mode === 'inherit') process.stderr.write(safe)
-      else this.stderrCollector?.push(safe)
+    private wireStderr(session: ExecSession): void {
+      const mode = this.spec.stdio.stderr
+      const write = (bytes: Buffer): void => {
+        if (mode === 'pipe') this.stderr?.write(bytes)
+        else if (mode === 'inherit') process.stderr.write(bytes)
+        else this.stderrCollector?.push(bytes)
+      }
+      if (typeof this.engine.redact !== 'function') {
+        session.onErrData = (data: Buffer) => { write(data) }
+        return
+      }
+      const decoder = new TextDecoder('utf-8')
+      const emit = (text: string): void => {
+        if (text === '') return
+        const safe = this.engine.redact(text)
+        if (safe !== '') write(Buffer.from(safe, 'utf8'))
+      }
+      session.onErrData = (data: Buffer) => { emit(decoder.decode(data, { stream: true })) }
+      this.flushStderrDecoder = () => { emit(decoder.decode()) }
     }
-  }
 }

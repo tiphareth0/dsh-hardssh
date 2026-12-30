@@ -15,7 +15,7 @@
  * @module dsh-hardssh/known-hosts
  */
 
-import { createHash, timingSafeEqual } from 'node:crypto'
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -101,7 +101,7 @@ export class KnownHostsStore {
     const dir = dirname(this.path)
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 })
     const file: KnownHostsFile = { version: FORMAT_VERSION, hosts: [...this.records.values()] }
-    const tmp = this.path + '.tmp'
+      const tmp = `${this.path}.${randomUUID()}.tmp`
     writeFileSync(tmp, JSON.stringify(file, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 })
     renameSync(tmp, this.path)
   }
@@ -135,12 +135,26 @@ export class KnownHostsStore {
     this.save()
   }
 
-  /** pending → trusted (must match the recorded fingerprint). Optional
-   *  host/port backfill completes a record whose first observe had no target. */
-  trust(alias: string, target?: { host?: string; port?: number }): void {
-    const record = this.records.get(alias)
-    if (record === undefined) throw new Error(`no host-key record for '${alias}'`)
-    if (record.host === '' && target?.host !== undefined && target.host !== '') record.host = target.host
+    /**
+     * pending → trusted. `expectedFingerprint` is the exact fingerprint the
+     * operator confirmed in the dialog; it must still equal the stored record,
+     * otherwise a key change slipped in between display and confirmation
+     * (TOCTOU) and trust is refused. Optional host/port backfill completes a
+     * record whose first observe had no target.
+     */
+    trust(alias: string, expectedFingerprint: string, target?: { host?: string; port?: number }): void {
+      const record = this.records.get(alias)
+      if (record === undefined) throw new Error(`no host-key record for '${alias}'`)
+      if (typeof expectedFingerprint !== 'string' || expectedFingerprint.trim() === '') {
+        throw new Error(`host-key fingerprint confirmation is required to trust '${alias}'`)
+      }
+      if (!fingerprintsEqual(record.fingerprint, expectedFingerprint)) {
+        throw new Error(
+          `host-key fingerprint for '${alias}' changed before confirmation; `
+          + 'verify the new fingerprint, reset trust for this host, and connect again',
+        )
+      }
+      if (record.host === '' && target?.host !== undefined && target.host !== '') record.host = target.host
     if (record.port === 0 && target?.port !== undefined && target.port > 0) record.port = target.port
     record.status = 'trusted'
     record.confirmedAt = Date.now()

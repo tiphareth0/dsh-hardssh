@@ -25,8 +25,8 @@
  * @module dsh-hardssh/ssh-config
  */
 
-import { readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { readFileSync, statSync } from 'node:fs'
+import { homedir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import type { SshHostEntry } from './protocol.ts'
 
@@ -64,6 +64,9 @@ export interface SshConfigRead {
   skipped: SshConfigSkip[]
 }
 
+/** Parsed-file cache keyed by path; validated against mtimeMs + size on each read. */
+const immutableCache = new Map<string, { mtimeMs: number; size: number; result: SshConfigRead }>()
+
 interface Block {
   pattern: string
   props: Record<string, string>
@@ -72,35 +75,57 @@ interface Block {
 /**
  * Parse ssh-config TEXT into addressable hosts.
  *
- * Case-insensitive keywords, `#` comments and blank lines, values with spaces
- * (an escaped/quoted `IdentityFile` path keeps its text). A repeated keyword
- * inside one block keeps its last value, except `IdentityFile`, which is
- * additive in OpenSSH and therefore keeps its FIRST entry here (one key per
- * connection is all ssh2 attempts).
+ * Case-insensitive keywords, `Key Value` / `Key=Value` syntax, `#` comments and
+ * blank lines, and surrounding double quotes removed from values (notably an
+ * `IdentityFile` path). OpenSSH is first-value-wins: a repeated keyword inside
+ * one block keeps its FIRST value (one key per connection is all ssh2 attempts).
  * @param text - the file content.
  * @returns addressable hosts plus the blocks that were skipped and why.
  */
-export function parseSshConfigText(text: string): SshConfigRead {
+  /** Remove one pair of surrounding double quotes, as OpenSSH does for args. */
+  function unquoteConfigValue(value: string): string {
+    const trimmed = value.trim()
+    if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+      return trimmed.slice(1, -1)
+    }
+    return trimmed
+  }
+
+  /** OpenSSH's default user: USERNAME (Windows) / USER, else the passwd entry. */
+  function defaultConfigUser(): string {
+    const fromEnv = process.platform === 'win32' ? process.env.USERNAME : process.env.USER
+    if (fromEnv !== undefined && fromEnv !== '') return fromEnv
+    try {
+      const name = userInfo().username
+      if (name !== '') return name
+    } catch {
+      // stripped account: fall through
+    }
+    return process.platform === 'win32' ? '' : 'root'
+  }
+
+  export function parseSshConfigText(text: string): SshConfigRead {
   const blocks: Block[] = []
   let current: Block | undefined
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim()
     if (line === '' || line.startsWith('#')) continue
-    const match = /^([A-Za-z0-9_-]+)\s+(.+)$/.exec(line)
-    if (match === null) continue
-    const key = match[1]!.toLowerCase()
-    const value = match[2]!.trim()
+      // OpenSSH accepts both "Key Value" and "Key=Value" (with optional spaces
+      // around the =). Values may themselves contain '=' (e.g. URLs/paths).
+      const match = /^([A-Za-z0-9_-]+)\s*(?:=\s*|\s+)(.+)$/.exec(line)
+      if (match === null) continue
+      const key = match[1]!.toLowerCase()
+      const value = unquoteConfigValue(match[2]!)
     if (key === 'host') {
       current = { pattern: value, props: {} }
       blocks.push(current)
       continue
     }
     if (current !== undefined) {
-      // IdentityFile is ADDITIVE in OpenSSH (the client tries each), while this
-      // model carries one key per attempt — so the FIRST listed stays the
-      // primary instead of being replaced by a later entry.
-      if (key === 'identityfile' && current.props.identityfile !== undefined) continue
-      current.props[key] = value
+        // OpenSSH is first-value-wins for every keyword; this model also carries
+        // one key per attempt, so the FIRST IdentityFile stays the primary.
+        if (current.props[key] !== undefined) continue
+        current.props[key] = value
     }
   }
 
@@ -127,7 +152,7 @@ export function parseSshConfigText(text: string): SshConfigRead {
       alias: pattern,
       host: hostName,
       port: Number.isSafeInteger(port) && port > 0 ? port : 22,
-      user: block.props.user ?? process.env.USER ?? 'root',
+        user: block.props.user ?? defaultConfigUser(),
       ...(identityFile === undefined || identityFile === '' ? {} : { identityFile }),
       proxyJump: block.props.proxyjump === undefined
         ? []
@@ -146,15 +171,29 @@ export function parseSshConfigText(text: string): SshConfigRead {
  * @param configPath - file to read; defaults to the standard location.
  * @returns addressable hosts plus skipped blocks.
  */
-export function readSshConfig(configPath = sshConfigPath()): SshConfigRead {
-  let text: string
-  try {
-    text = readFileSync(configPath, 'utf8')
-  } catch {
-    return { hosts: [], skipped: [] }
+  export function readSshConfig(configPath = sshConfigPath()): SshConfigRead {
+    let stats: ReturnType<typeof statSync>
+    try {
+      stats = statSync(configPath)
+    } catch {
+      immutableCache.delete(configPath)
+      return { hosts: [], skipped: [] }
+    }
+    const cached = immutableCache.get(configPath)
+    if (cached !== undefined && cached.mtimeMs === stats.mtimeMs && cached.size === stats.size) {
+      return structuredClone(cached.result)
+    }
+    let text: string
+    try {
+      text = readFileSync(configPath, 'utf8')
+    } catch {
+      immutableCache.delete(configPath)
+      return { hosts: [], skipped: [] }
+    }
+    const result = parseSshConfigText(text)
+    immutableCache.set(configPath, { mtimeMs: stats.mtimeMs, size: stats.size, result })
+    return structuredClone(result)
   }
-  return parseSshConfigText(text)
-}
 
 /**
  * Every addressable ssh-config host, keyed by alias, with the EARLIEST block

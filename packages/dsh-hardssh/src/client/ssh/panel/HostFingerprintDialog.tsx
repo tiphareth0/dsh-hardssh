@@ -31,7 +31,7 @@ export function HostFingerprintDialog({ api, alias, fingerprintSha256, mismatch,
     setBusy(true)
     setError(null)
     try {
-      await api.hostKeyAction(alias, 'trust')
+        await api.hostKeyAction(alias, 'trust', fingerprintSha256)
       onTrusted()
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))

@@ -38,7 +38,31 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-describe('SshSubprocessHandle stream ownership', () => {
+  describe('SshSubprocessHandle stream ownership', () => {
+    it('decodes a split multi-byte UTF-8 character through the redacting path', async () => {
+      const spill = mkdtempSync(join(tmpdir(), 'hardssh-process-'))
+      try {
+        const engine = new FakeEngine()
+        ;(engine as unknown as { redact: (text: string) => string }).redact = (text: string) => text
+        const handle = new SshSubprocessHandle(asSshEngine(engine), state, spec(), spill)
+        const stdout = textOf(handle.stdout!)
+        const stderr = textOf(handle.stderr!)
+        const session = await waitForExec(engine)
+        const bytes = Buffer.from('中', 'utf8')
+        session.onData?.(bytes.subarray(0, 1))
+        session.onData?.(bytes.subarray(1, 2))
+        session.onData?.(bytes.subarray(2))
+        session.onErrData?.(bytes.subarray(0, 2))
+        session.onErrData?.(bytes.subarray(2))
+        session.emitExit(0)
+        await expect(handle.done).resolves.toEqual({ exitCode: 0, signal: null })
+        await expect(stdout).resolves.toBe('中')
+        await expect(stderr).resolves.toBe('中')
+      } finally {
+        rmSync(spill, { recursive: true, force: true })
+      }
+    })
+
   it('pipes stdin through a real Writable and ends all output streams on exit', async () => {
     const spill = mkdtempSync(join(tmpdir(), 'hardssh-process-'))
     try {

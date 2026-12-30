@@ -194,8 +194,11 @@ export function sshExecTool(engine: SshEngine) {
         return text(renderExec(value as ExecResult))
       },
     },
-    async execute(args) {
-      return captureToolResult(engine, () => engine.exec(args.alias, args.command, args.timeoutMs))
+    async execute(args, exec) {
+      return captureToolResult(engine, () => engine.exec(args.alias, args.command, {
+        ...(args.timeoutMs === undefined ? {} : { timeoutMs: args.timeoutMs }),
+        signal: exec.signal,
+      }))
     },
   })
 }
@@ -230,7 +233,7 @@ export function sshUploadTool(engine: SshEngine) {
     async execute(args, exec) {
       return captureToolResult(engine, async () => {
         const source = secureLocalTransferPath(exec, args.localPath, 'upload-source')
-        const outcome = await engine.upload(args.alias, source, args.remotePath, false)
+        const outcome = await engine.upload(args.alias, source, args.remotePath, false, undefined, exec.signal)
         return { transferredBytes: outcome.bytes, files: outcome.files }
       })
     },
@@ -266,7 +269,7 @@ export function sshDownloadTool(engine: SshEngine) {
     async execute(args, exec) {
       return captureToolResult(engine, async () => {
         const destination = secureLocalTransferPath(exec, args.localPath, 'download-destination')
-        const outcome = await engine.download(args.alias, args.remotePath, destination)
+        const outcome = await engine.download(args.alias, args.remotePath, destination, undefined, exec.signal)
         return { bytes: outcome.bytes }
       })
     },
@@ -428,11 +431,11 @@ export function sshClusterTool(engine: SshEngine) {
         return text(renderCluster(value.results ?? []))
       },
     },
-    async execute(args) {
+    async execute(args, exec) {
       // The engine returns a bare array; the envelope (and this tool's own
       // output schema) requires a `results` field. Spreading the array
       // produced numeric keys instead, so the payload was unusable.
-      return captureToolResult(engine, async () => ({ results: await engine.cluster(args) }))
+      return captureToolResult(engine, async () => ({ results: await engine.cluster({ ...args, signal: exec.signal }) }))
     },
   })
 }

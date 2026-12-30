@@ -64,8 +64,8 @@ describe('KnownHostsStore', () => {
   it('trusts → trusted, forget → gone (state machine)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'known-hosts-'))
     const store = new KnownHostsStore(join(dir, 'known.json'))
-    store.observe('web-01', { host: 'h', port: 22, keyType: 'ssh-ed25519', fingerprintSha256: 'SHA256:abc' })
-    store.trust('web-01')
+      store.observe('web-01', { host: 'h', port: 22, keyType: 'ssh-ed25519', fingerprintSha256: 'SHA256:abc' })
+      store.trust('web-01', 'SHA256:abc')
     expect(store.lookup('web-01')?.status).toBe('trusted')
     expect(store.lookup('web-01')?.confirmedAt).not.toBeNull()
     store.forget('web-01')
@@ -76,11 +76,22 @@ describe('KnownHostsStore', () => {
     const dir = mkdtempSync(join(tmpdir(), 'known-hosts-'))
     const path = join(dir, 'known.json')
     const first = new KnownHostsStore(path)
-    first.observe('web-01', { host: 'h', port: 22, keyType: 'ssh-ed25519', fingerprintSha256: 'SHA256:abc' })
-    first.trust('web-01')
+      first.observe('web-01', { host: 'h', port: 22, keyType: 'ssh-ed25519', fingerprintSha256: 'SHA256:abc' })
+      first.trust('web-01', 'SHA256:abc')
     const second = new KnownHostsStore(path)
-    expect(second.lookup('web-01')?.status).toBe('trusted')
-  })
+      expect(second.lookup('web-01')?.status).toBe('trusted')
+    })
+
+    it('refuses to trust a fingerprint other than the one recorded for the host (TOCTOU)', () => {
+      const dir = mkdtempSync(join(tmpdir(), 'known-hosts-'))
+      const store = new KnownHostsStore(join(dir, 'known.json'))
+      store.observe('web-01', { host: 'h', port: 22, keyType: 'ssh-ed25519', fingerprintSha256: 'SHA256:abc' })
+      expect(() => store.trust('web-01', 'SHA256:different')).toThrow(/changed before confirmation/)
+      expect(store.lookup('web-01')?.status).toBe('pending')
+      expect(() => store.trust('web-01', '')).toThrow(/confirmation is required/)
+      store.trust('web-01', 'SHA256:abc')
+      expect(store.lookup('web-01')?.status).toBe('trusted')
+    })
 })
 
 describe('keyTypeOf (real SSH wire blobs)', () => {
@@ -105,7 +116,7 @@ describe('HostKeyPolicy', () => {
     expect(first.kind).toBe('unknown')
     expect(first.kind === 'unknown' ? first.fingerprintSha256 : '').toMatch(/^SHA256:/)
 
-    store.trust('web-01')
+      store.trust('web-01', fingerprintOf(fakeKey(1)))
     expect(policy.check('web-01', fakeKey(1)).kind).toBe('trusted')
 
     const changed = policy.check('web-01', fakeKey(2))
@@ -128,7 +139,8 @@ describe('HostKeyPolicy', () => {
     policy.check('web-01', fakeKey(1), { host: 'web-01.internal', port: 22 })
     expect(store.lookup('web-01')).toMatchObject({ host: 'web-01.internal', port: 22, keyType: 'ssh-ed25519', status: 'pending' })
 
-    store.trust('web-01', { host: 'ignored', port: 9999 })
+      const confirmed = store.lookup('web-01')!.fingerprint
+      store.trust('web-01', confirmed, { host: 'ignored', port: 9999 })
     expect(store.lookup('web-01')).toMatchObject({ host: 'web-01.internal', port: 22, status: 'trusted' })
   })
 })

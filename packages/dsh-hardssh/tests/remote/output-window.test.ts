@@ -73,14 +73,26 @@ describe('SshOutputCollector window alignment', () => {
     expect(output.text).toBe('中')
   })
 
-  it('keeps a character whose lead arrived in an earlier chunk of the same push window', () => {
+    it('keeps a character whose lead arrived in an earlier chunk of the same push window', () => {
     // No trim happens here: the split is delivered by the transport, not by the
     // budget, so the lead is still retained and the pair decodes to one character.
     const collector = new SshOutputCollector(64, undefined, 'chunk-split')
     collector.push(ZHONG.subarray(0, 1))
     collector.push(ZHONG.subarray(1))
-    expect(collector.finalize()).toEqual({ text: '中', truncated: false })
-  })
+      expect(collector.finalize()).toEqual({ text: '中', truncated: false })
+    })
+
+    it('holds a split multi-byte character across incremental reads (no U+FFFD)', () => {
+      const collector = new SshOutputCollector(64, undefined, 'utf8-incremental')
+      collector.push(ZHONG.subarray(0, 1))
+      const first = collector.readFrom(0)
+      expect(first).toMatchObject({ text: '', nextOffset: 1, lossy: false })
+      collector.push(ZHONG.subarray(1))
+      const second = collector.readFrom(first.nextOffset)
+      expect(second).toMatchObject({ text: '中', nextOffset: 3, lossy: false })
+      // A fresh batch read still decodes the retained window independently.
+      expect(collector.readFrom(0)).toMatchObject({ text: '中', nextOffset: 3, lossy: false })
+    })
 
   it('still reports the spilled tail once the window opens mid-character', () => {
     const collector = new SshOutputCollector(4, 1024, 'utf8-spill')
