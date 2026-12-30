@@ -1,13 +1,13 @@
 # dsh-hardssh
 
-[![version](https://img.shields.io/badge/version-0.2.9-4D6BFE)](CHANGELOG.md)
-[![dsh](https://img.shields.io/badge/dsh-0.1.5%20~%200.2.1-7a3ef3)](https://github.com/deepseek-ai/deepseek-harness)
+[![version](https://img.shields.io/badge/version-0.3.0--alpha-4D6BFE)](CHANGELOG.md)
+[![dsh](https://img.shields.io/badge/dsh-0.4.0--rc.2-7a3ef3)](https://github.com/deepseek-ai/deepseek-harness)
 [![license](https://img.shields.io/badge/license-BSD--3--Clause-blue)](LICENSE)
 [![dsh-plugin](https://img.shields.io/badge/topic-dsh--plugin-7a3ef3)](https://github.com/topics/dsh-plugin)
 
 **English** · [中文](./README.md)
 
-**SSH workspace + SSH operations plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH).** Supports DSH **0.1.5 – 0.2.1**, **including the official Desktop (Electron) app**.
+**SSH workspace + SSH operations plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH).** Supports DSH **0.4.0-rc.2** (`>=0.4.0-rc.2`, Cordis 4.3), **including the official Desktop (Electron) app**.
 
 Turn any directory on a server into an **SSH workspace**: once bound, file I/O and
 command execution in that session run **transparently on the remote host** — you and
@@ -162,14 +162,11 @@ workspace**; there is no host dropdown:
 
 ## Install
 
-Published on npm (currently **`latest = 0.2.8`**; **`0.2.9` is the fix release and becomes latest once published**):
+Current version: **`0.3.0-alpha`** (a pre-release; check the npm dist-tags for the current stable):
 
 ```sh
-# one-line install (follows latest)
-dsh plugin --profile web add @tiphareth/dsh-hardssh
-
-# pin the version when needed
-dsh plugin --profile web add @tiphareth/dsh-hardssh@0.2.9
+# install this version (pre-releases must be pinned explicitly)
+dsh plugin --profile web add @tiphareth/dsh-hardssh@0.3.0-alpha
 ```
 
 For development / local iteration, install from the source checkout or a local tarball:
@@ -180,7 +177,7 @@ dsh plugin --profile web add link:</path/to/dsh-hardssh>/packages/dsh-hardssh
 
 # or pack a tarball first
 pnpm --filter @tiphareth/dsh-hardssh pack --pack-destination dist
-dsh plugin --profile web add </path/to/dsh-hardssh>/dist/tiphareth-dsh-hardssh-0.2.9.tgz
+dsh plugin --profile web add </path/to/dsh-hardssh>/dist/tiphareth-dsh-hardssh-0.3.0-alpha.tgz
 ```
 
 Alternatively add the package to the profile's `dependencies` (`file:...` → tarball) and
@@ -188,7 +185,7 @@ to `dsh.profile.bundles`, then restart `dsh`.
 
 ### Desktop (Electron) dsh
 
-The official Desktop app **loads this plugin fine** (verified on 0.2.1-rc.5: plugin
+The official Desktop app **loads this plugin fine** (verified on 0.4.0-rc.2: plugin
 activation, the `/api/dsh-ssh/*` and `/api/dsh-hardssh/*` routes, and workspace
 registration into the official `ctx.workspace` all work). Its profile has two special
 rules, so the install path differs:
@@ -220,8 +217,8 @@ rules, so the install path differs:
    inside the app takes the "restart required" branch and no longer triggers the defect.
 
 > Known boundary: the Desktop's bundled dsh is the core version baked into the app
-> (verified `0.2.1-rc.5`; the app's own release decides). The declared peer range puts
-> no upper bound on 0.2.x, so later 0.2.x builds load as well.
+> (verified `0.4.0-rc.2`; the app's own release decides). The plugin declares
+> `>=0.4.0-rc.2`; the older 0.1.x/0.2.x lines are no longer supported.
 
 npm package page: https://www.npmjs.com/package/@tiphareth/dsh-hardssh
 
@@ -233,12 +230,10 @@ npm package page: https://www.npmjs.com/package/@tiphareth/dsh-hardssh
 
 | Plugin | Verified DSH | Node | Remote hosts |
 |---|---|---|---|
-| `0.2.7` (current) | **`0.2.1-rc.5` / `0.2.0-rc.2` (verified on the Desktop/Electron app)** + `>=0.1.5-rc.1 <0.1.7 \|\| >=0.1.6-alpha.1` (four 0.1.x matrix lines green: `0.1.5-rc.1`, `0.1.5-rc.2`, `0.1.6-alpha.1`, `0.1.6-alpha.2`) | `^22.19.0 \|\| >=24.0.0` | POSIX (verified with a GNU userland: CentOS/RHEL; BSD/BusyBox hosts without the GNU flags fall back to SFTP — limited but usable) |
-| `0.2.5` – `0.2.6-alpha` | `>=0.1.5-rc.1 <0.1.7 \|\| >=0.1.6-alpha.1` (the same four lines) | same | same |
+| `0.3.0-alpha` (current) | **`0.4.0-rc.2` (verified on the Desktop/Electron app; `>=0.4.0-rc.2`, Cordis 4.3)** | `^22.19.0 \|\| >=24.0.0` | POSIX (verified with a GNU userland: CentOS/RHEL; BSD/BusyBox hosts without the GNU flags fall back to SFTP — limited but usable) |
+| `0.2.x` (historical) | The old 0.1.x/0.2.x lines are no longer supported by `0.3.0-alpha`; historical sets and evidence remain under `compat/` | — | — |
 
-> About the 0.2.x line: the host half (plugin activation, routes, workspace registration into the official `ctx.workspace`) was verified on the **Desktop app running dsh 0.2.1-rc.5 and 0.2.0-rc.2**, and the client session-follow was ported to the 0.2.x session API (`retainedBy.mainView`). The four 0.1.x lines are covered by the `compat/dsh-*.json` sets and the CI matrix; **a 0.2.x compat set is not in the matrix yet** (see the rules in `compat/README.md`).
-
-> The earlier `0.1.5-alpha.1` is **not** supported: `dsh-client-ui-slots@0.1.5-alpha.1` declares no `main` slot, so the workspace panel has nowhere to mount (the matrix fails typecheck). See `compat/README.md`.
+> Since `0.3.0-alpha` the plugin targets the DSH 0.4 line only: `0.4.0-rc.2` is the currently verified runtime (Cordis 4.3 `Context.root` symbol, the 6 new FileSystem methods, `SettingsForms`, explicit route auth, and the two new directoryFlow slots). Older 0.1.x/0.2.x sets are kept as historical records only; see `compat/README.md`.
 
 - **Core contract**: the runtime exports the plugin actually uses (`FileSystem`/`FsError`/`SubprocessRuntime`/`SandboxedFileSystem`/`defineTool`, …) are listed in `src/runtime/compat-contract.ts` and imported individually by a test; `peerDependencies` no longer use an unbounded `"*"`.
 - **Optional integrations** (`settings` / `systemPrompt` / `webServer` / client slots) degrade instead of failing: the plugin loads and only the corresponding surface is missing.

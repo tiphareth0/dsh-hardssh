@@ -2,6 +2,32 @@
 
 > 自 v0.1.2 起开始记录；更早的迭代版本见 Git 提交历史。
 
+## v0.3.0-alpha — 2026-12-30
+
+### 兼容性
+
+- **升级到 DSH 0.4.0-rc.2 / Cordis 4.3**：改用 `Context.root` symbol 获取根 scope（不再访问 `ctx.root`）；补齐 0.4 `FileSystem` 契约（`writeBytes` / `patchText` / `deleteFile` / `moveFile` / `watch` / `processPathFromHostPath`）、显式 route auth、4 个 `directoryFlow` 槽位、`SettingsForms` 兼容探测与 `@deepseek-ai/dsh-fs-patch` 契约。`peerDependencies` 改为 `>=0.4.0-rc.2`；旧 0.1.x/0.2.x 线不再支持。
+- 新增 `compat/dsh-0.4.0-rc.2.json` 与 `tests/cordis-root-compat.test.ts`；CI 兼容矩阵只保留 `dsh-0.4.0-rc.2`。
+
+### 后端修复与加固
+
+- **安全/边界**：默认私钥仅在密钥认证且未显式 `keyPath` 时探测；显式 `keyPath` 缺失立即报错；密码主机不自动加载默认私钥；PKCS#8 加密私钥识别；主机密钥 `trust()` 校验用户确认的指纹；Path traversal / dangling symlink 下载逃逸 / glob 搜索锚点与多 positional 路径收敛；命令策略正确解包 `sudo`/`timeout`/`bash -lc`；vault 锁定计数、并发代际与最长优先脱敏；账本损坏隔离、临时文件校验后原子恢复、不再被冻结 marker id 否决合法备份。
+- **并发/资源/语义**：连接池断连立即移出活跃槽位；SFTP 递归上传逐级建目录、POSIX 路径、读流/读文件租约跟踪与 abort 释放；工作区 namespace 保留 ID 大小写；Windows shell 净化与真实路径保留；SFTP 单坏软链容错、`set -C` 可移植原子创建、`mode=0` 不 chmod；工具取消信号透传；终端早到退出缓冲与 `setWindow(rows, cols, 0, 0)`；上传路由先校验 alias/remotePath、连接失败不再 `engine.rm()` 二次重连、dispose 并行关闭；SSH config `Key=Value`/first-wins/去引号/Windows 默认用户/mtime 缓存；连接管理器多跳/worker 上限/探针超时文案、持久 UTF-8 增量解码、路由初始化单记录隔离、终端诊断默认关闭且 2 MiB 上限。
+- **恢复语义**：损坏的通用工作区账本先移动到 `.corrupt-*` 保留，恢复候选先写临时文件并校验后原子发布；`.last-good`/`.backup-*` 有效快照不再被过时的 cutover marker id 列表否决（避免复活已删除工作区），仅 legacy 重导入仍按 marker id 校验。
+
+### 客户端修复
+
+- 连接/目录浏览重试循环 off-by-one：最多 3 次凭据提交，每次提交后必发一次校验；指纹确认使用独立计数，不再消耗密码重试次数。
+- 下载保存对话框用户取消（`AbortError`）直接终止，不再走整文件 Blob 降级。
+- 目录浏览取消恢复进入浏览前的 `dirPath`；隧道列表刷新按当前 alias 过滤；徽章每 3 秒轮询无变化时不做 DOM/observer 重建，连接状态变化原地更新，MutationObserver 150ms 防抖并保留 `data-hardssh-original-anchor` 追踪。
+- 终端标签页改用容器 `ResizeObserver` 防抖 fit，初始化异常时释放 xterm 并进入 `error` 状态；清理乱码注释与过时的 glob/grep 拒绝说明。
+
+### 文档与隐私
+
+- 测试夹具、示例与 changelog 中的真实账号/课题/主机标识替换为中性合成数据（`alice` / `demo-host` / `demo-app`）；隐私扫描零命中。
+- README 旧截图引用已移除并标记 `TODO(human)`——`image/SSH工作区预览.png` 含真实别名、`image/SSH工作区管理.png` 为旧版 UI，需人工换成脱敏后的 0.4.0 截图。
+- `SECURITY.md` 与 `SECURITY-SCAN-FINDINGS.md` 按实际实现修正：`~/.ssh/config` 只读、私钥仅在认证时按规则读取且不写盘/不泄漏、显式 SSH 运维能力不受工作区根限制、Vault 加密与目录拒绝访问的实际行为。
+
 ## v0.2.9 — 2026-11-06
 
 ### 修复
