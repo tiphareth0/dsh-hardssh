@@ -19,10 +19,12 @@ import type {} from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import { WorkspaceApi } from './api.ts'
 import { SshApi } from './ssh/api.ts'
+import type { HostPayload } from '../ssh/protocol.ts'
 import { currentSessionIdOf, sessionListShapeUnsupported, type SessionListSnapshotLike } from './session-list-current.ts'
 import { NS, dictionaries, type WorkspaceKey } from './locales.ts'
 import { WorkspaceManager } from './state.ts'
-import { setLanguage, tt } from './text.ts'
+import { bindLocale, tt } from './i18n.ts'
+import { getConnectionStatusStore } from './connection-status-store.ts'
 import { registerWorkspacePanel } from './workspace-panel-entry.tsx'
 import { DirectoryFlow } from './directory-flow.tsx'
 import { connectHost, subscribeConnectState } from './connect-host.ts'
@@ -110,6 +112,7 @@ export function apply(ctx: ClientContext): void {
   const api = new WorkspaceApi()
   const sshApi = new SshApi()
   const manager = new WorkspaceManager(api)
+  ctx.effect(() => bindLocale(ctx.locale), 'dsh-hardssh: locale binding')
   const sessionList = ctx.sessions.list
   let warnedSessionListShape = false
   const sessions: SessionGateList = {
@@ -166,13 +169,7 @@ export function apply(ctx: ClientContext): void {
       },
       createSshWorkspace: (input: { title: string; alias: string; remoteRoot: string }) => api.createWorkspace(input),
       listHosts: () => sshApi.listHosts(),
-      createHost: (input: {
-        alias: string
-        host: string
-        port?: number
-        user: string
-        auth: { kind: 'password'; password: string } | { kind: 'key'; keyPath: string; passphrase?: string }
-      }) => sshApi.createHost(input),
+      createHost: (payload: HostPayload) => sshApi.createHost(payload),
       listRemoteDir: (alias: string, path?: string) => api.listRemoteDir(alias, path),
       ensureConnected: (alias: string) => connectHost(sshApi, alias),
     })
@@ -335,24 +332,28 @@ export function apply(ctx: ClientContext): void {
       refreshBadges()
     }))
 
-    // Connection-state poll: badge colors AND the gate's pass cache both key off
-    // "which servers have a live pooled transport right now".
-    const refreshConnections = async (): Promise<void> => {
-      let next: ReadonlySet<string>
-      try {
-        next = new Set(await sshApi.connectedAliases())
-      } catch (error) {
-        console.warn('[dsh-hardssh] connection-state poll failed:', error)
-        next = new Set<string>()
+    // Shared connection-status store: one 3s loop feeds both the sidebar
+    // badges and the workspace manager panel.
+    const connectionStatus = getConnectionStatusStore(sshApi)
+    let reportedConnectionError: string | null = null
+    const unsubscribeConnectionStatus = connectionStatus.subscribe(() => {
+      const snapshot = connectionStatus.getSnapshot()
+      if (snapshot.error !== null && snapshot.error !== reportedConnectionError) {
+        console.warn('[dsh-hardssh] connection-state poll failed:', snapshot.error)
       }
-      // Identical poll: do nothing (no DOM scan, no badge/observer rebuild).
+      reportedConnectionError = snapshot.error
+      // Failure renders as "no connected hosts" in the badge pass, and the
+      // manager panel surfaces the explicit error from the same snapshot.
+      const next = snapshot.connected ?? new Set<string>()
       if (sameAliasSet(next, connectedAliases)) return
       connectedAliases = next
       refreshBadges()
-    }
-    const connTimer = window.setInterval(() => { void refreshConnections() }, 3000)
-    disposers.push(() => { window.clearInterval(connTimer) })
-    void refreshConnections()
+    })
+    const releaseConnectionStatus = connectionStatus.acquire()
+    disposers.push(() => {
+      unsubscribeConnectionStatus()
+      releaseConnectionStatus()
+    })
 
     // Session-open connection gate: opening a session (or creating a New
     // Session) inside an SSH workspace probes the owning server first, so the
@@ -368,17 +369,8 @@ export function apply(ctx: ClientContext): void {
     console.warn('[dsh-hardssh] mount failed:', error)
   }
 
-  // Language mirroring (the shell owns <html lang>; the dictionary follows).
-  const syncLanguage = (): void => {
-    setLanguage(document.documentElement.lang?.startsWith('zh') ?? false)
-  }
-  const langObserver = new MutationObserver(syncLanguage)
-  langObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] })
-  syncLanguage()
-
   ctx.effect(() => () => {
     manager.stop()
-    langObserver.disconnect()
     for (const dispose of disposers.splice(0)) dispose()
   }, 'dsh-hardssh: wiring')
 }

@@ -17,7 +17,7 @@ import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-tools'
 import type { SshEngine } from './engine.ts'
 import type { HostStore } from './store.ts'
-import { makeRoutes } from './routes.ts'
+import { makeRoutes } from './routes/index.ts'
 import { invalidateRemoteEnvironment } from '../remote/environment.ts'
 import { sshClusterTool, sshDownloadTool, sshExecTool, sshListTool, sshTunnelTool, sshUploadTool } from './tools.ts'
 

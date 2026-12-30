@@ -22,7 +22,7 @@ import { SshApiError } from './ssh/api.ts'
 import { ConnectionErrorDialog } from './ssh/panel/ConnectionErrorDialog.tsx'
 import { HostFingerprintDialog } from './ssh/panel/HostFingerprintDialog.tsx'
 import { SessionSecretDialog } from './ssh/panel/SessionSecretDialog.tsx'
-import { tt } from './text.ts'
+import { tt } from './i18n.ts'
 
 /** A passed alias stays valid this long (trust is durable; the session password
  *  table lives in the host process for the session). */

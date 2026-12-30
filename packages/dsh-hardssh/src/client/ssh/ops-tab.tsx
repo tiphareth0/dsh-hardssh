@@ -23,7 +23,7 @@ import type { ClientContext } from '../context.ts'
 import type { SidebarRightGuideEntry } from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 // Type-only: pulls the LocaleNamespaceMap augmentation.
 import type {} from '@deepseek-ai/dsh-client-ui-slots'
-import { tt } from '../text.ts'
+import { tt } from '../i18n.ts'
 import { SshPanel } from './panel/SshPanel.tsx'
 import type { SshApi } from './api.ts'
 import type { SessionSshTargetSource } from './session-target.ts'

@@ -18,7 +18,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type {} from '@deepseek-ai/dsh-client-ui-slots'
 import type { WorkspaceManager } from './state.ts'
 import type { SshApi } from './ssh/api.ts'
-import { tt } from './text.ts'
+import { tt } from './i18n.ts'
 import { WorkspaceManagerPanel } from './workspace-panel.tsx'
 
 /** The main-panel key AND the sidebar row id: one identity addresses both. */

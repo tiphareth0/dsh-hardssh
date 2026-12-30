@@ -8,7 +8,7 @@
  */
 import { useState } from 'react'
 import type { SshApi } from '../api.ts'
-import { tt } from './helpers.ts'
+import { tt, useI18nRevision } from '../../i18n.ts'
 import css from './panel.module.css'
 
 /** The dialog's props. */
@@ -29,6 +29,7 @@ export interface SessionSecretDialogProps {
 
 /** Prompt for a session-only credential. */
 export function SessionSecretDialog({ api, alias, user, secret, reason, onClose, onProvided }: SessionSecretDialogProps) {
+  useI18nRevision()
   const [value, setValue] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)

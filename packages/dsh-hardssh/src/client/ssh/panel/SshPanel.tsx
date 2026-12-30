@@ -7,7 +7,7 @@
 import { useState, useSyncExternalStore } from 'react'
 import type { SshApi } from '../api.ts'
 import type { SessionSshTargetSource } from '../session-target.ts'
-import { tt } from './helpers.ts'
+import { tt, useI18nRevision } from '../../i18n.ts'
 import { ClusterTab } from './ClusterTab.tsx'
 import { TerminalTab } from './TerminalTab.tsx'
 import { TransferTab } from './TransferTab.tsx'
@@ -35,6 +35,7 @@ const TABS: ReadonlyArray<{ id: SshTab; label: () => string }> = [
 
 /** The tabbed SSH operations console. */
 export function SshPanel({ api, target }: SshPanelProps) {
+  useI18nRevision()
   const [activeTab, setActiveTab] = useState<SshTab>('terminal')
   const sessionTarget = useSyncExternalStore(target.subscribe, target.getSnapshot, target.getSnapshot)
 

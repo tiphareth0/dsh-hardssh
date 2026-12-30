@@ -6,7 +6,7 @@
 import { useState } from 'react'
 import type { SshApi } from '../api.ts'
 import type { ClusterResult } from '../../../ssh/protocol.ts'
-import { errorMessage, tt } from './helpers.ts'
+import { errorMessage, tt } from '../../i18n.ts'
 import css from './panel.module.css'
 
 /** Cluster tab props. */

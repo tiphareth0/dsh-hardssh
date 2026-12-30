@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { SshApi } from '../api.ts'
 import type { TunnelInfo } from '../../../ssh/protocol.ts'
-import { errorMessage, tt } from './helpers.ts'
+import { errorMessage, tt } from '../../i18n.ts'
 import css from './panel.module.css'
 
 /** Tunnels tab props. */

@@ -13,7 +13,8 @@
 import { useEffect, useState, type ReactElement } from 'react'
 import type { WorkspaceManager } from './state.ts'
 import type { SshWorkspaceRecord } from '../protocol.ts'
-import { tt } from './text.ts'
+import { tt, useI18nRevision } from './i18n.ts'
+import { useConnectionStatus } from './connection-status-store.ts'
 import css from './workspace.module.css'
 import { CloudIcon, ComputerIcon } from './icons.tsx'
 import type {
@@ -37,11 +38,10 @@ export interface WorkspaceManagerPanelProps {
 
 /** The workspace manager panel body. */
 export function WorkspaceManagerPanel({ manager, sshApi }: WorkspaceManagerPanelProps): ReactElement {
+    useI18nRevision()
+  const connectionStatus = useConnectionStatus(sshApi)
   const [workspaces, setWorkspaces] = useState<SshWorkspaceRecord[]>(() => manager.getSnapshot().workspaces)
   const [hosts, setHosts] = useState<SshHostSummary[] | null>(null)
-  const [connectedAliases, setConnectedAliases] = useState<ReadonlySet<string> | null>(null)
-  /** Why connection state is unavailable — surfaced, never silently degraded. */
-  const [connectionError, setConnectionError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [deleting, setDeleting] = useState<string | null>(null)
   const [deletingAlias, setDeletingAlias] = useState<string | null>(null)
@@ -90,35 +90,14 @@ export function WorkspaceManagerPanel({ manager, sshApi }: WorkspaceManagerPanel
     void manager.refresh()
     const unsubscribe = manager.subscribe(() => { setWorkspaces(manager.getSnapshot().workspaces) })
     loadHosts()
-
-    let disposed = false
-    const refreshConnections = async (): Promise<void> => {
-      if (sshApi === undefined) {
-        if (!disposed) setConnectedAliases(new Set())
-        return
-      }
-      try {
-        const aliases = await sshApi.connectedAliases()
-        if (disposed) return
-        setConnectedAliases(new Set(aliases))
-        setConnectionError(null)
-      } catch (cause: unknown) {
-        if (disposed) return
-        // Previously an empty `catch` that only blanked the badges: a broken
-        // connection-state route looked like "no server is connected".
-        setConnectedAliases(null)
-        setConnectionError(cause instanceof Error ? cause.message : String(cause))
-      }
-    }
-    void refreshConnections()
-    const timer = window.setInterval(() => { void refreshConnections() }, 3000)
     return () => {
-      disposed = true
-      window.clearInterval(timer)
       unsubscribe()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [manager, sshApi])
+
+  const connectedAliases = connectionStatus.connected
+  const connectionError = connectionStatus.error
 
   const remove = (id: string): void => {
     setDeleting(id)
@@ -163,13 +142,13 @@ export function WorkspaceManagerPanel({ manager, sshApi }: WorkspaceManagerPanel
               </li>
             ))}
           </ul>
-          <div>{tt('health.detail', health.packageVersion, health.testedDshRange)}</div>
+        <div>{tt('health.detail', { version: health.packageVersion, dsh: health.testedDshRange })}</div>
         </div>
       )}
 
       {connectionError !== null && (
         <div className={css.dialogFail} data-test="connection-state-error">
-          {tt('manager.connectionError', connectionError)}
+            {tt('manager.connectionError', { error: connectionError })}
         </div>
       )}
 
@@ -215,7 +194,7 @@ export function WorkspaceManagerPanel({ manager, sshApi }: WorkspaceManagerPanel
               <button
                 type="button"
                 className={css.menuItemIconButton}
-                title={inUse ? tt('manager.hostInUse', hostWorkspaces.length) : tt('manager.deleteServer')}
+                title={inUse ? tt('manager.hostInUse', { count: hostWorkspaces.length }) : tt('manager.deleteServer')}
                 aria-label={tt('manager.deleteServer')}
                 disabled={inUse || deletingAlias === host.alias}
                 onClick={() => { if (!inUse) deleteHost(host.alias) }}

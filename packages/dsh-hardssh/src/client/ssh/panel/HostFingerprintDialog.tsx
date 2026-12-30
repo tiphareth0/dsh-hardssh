@@ -6,7 +6,7 @@
  */
 import { useState } from 'react'
 import type { SshApi } from '../api.ts'
-import { tt } from './helpers.ts'
+import { tt, useI18nRevision } from '../../i18n.ts'
 import css from './panel.module.css'
 
 /** The dialog's props. */
@@ -24,6 +24,7 @@ export interface HostFingerprintDialogProps {
 
 /** Confirm (or reset) one host key. */
 export function HostFingerprintDialog({ api, alias, fingerprintSha256, mismatch, onClose, onTrusted }: HostFingerprintDialogProps) {
+  useI18nRevision()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 

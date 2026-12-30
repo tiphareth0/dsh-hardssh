@@ -2,7 +2,7 @@
 
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SshApi } from '../../src/client/ssh/api.ts'
 import type { SessionSshTarget, SessionSshTargetSource } from '../../src/client/ssh/session-target.ts'
 
@@ -20,6 +20,7 @@ vi.mock('../../src/client/ssh/panel/ClusterTab.tsx', () => ({
 }))
 
 import { SshPanel } from '../../src/client/ssh/panel/SshPanel.tsx'
+import { setLanguage } from '../../src/client/i18n.ts'
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -40,6 +41,7 @@ function targetSource(initial: SessionSshTarget | null) {
 }
 
 const roots: Array<ReturnType<typeof createRoot>> = []
+beforeEach(() => { setLanguage(true) })
 afterEach(async () => {
   for (const root of roots.splice(0)) await act(async () => { root.unmount() })
   document.body.innerHTML = ''

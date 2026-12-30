@@ -2,8 +2,9 @@
 
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DirectoryFlow, type DirectoryFlowInjected } from '../../src/client/directory-flow.tsx'
+import { setLanguage } from '../../src/client/i18n.ts'
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -14,6 +15,8 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
 }
 
 const host = (alias: string) => ({ alias, host: `${alias}.example`, port: 22, user: 'root' })
+
+beforeEach(() => { setLanguage(false) })
 
 afterEach(() => {
   document.body.innerHTML = ''

@@ -5,14 +5,19 @@
  * exposes the secret-free summary).
  */
 import { useEffect, useState } from 'react'
-import type { SshApi } from '../api.ts'
 import type { HostPayload, SshAuthKind, SshHostSummary } from '../../../ssh/protocol.ts'
-import { errorMessage, tt } from './helpers.ts'
+import { errorMessage, tt, useI18nRevision } from '../../i18n.ts'
 import css from './panel.module.css'
+
+/** Minimal host API used by the shared form (SshApi satisfies it). */
+export interface HostFormApi {
+  createHost(payload: HostPayload): Promise<SshHostSummary>
+  updateHost(alias: string, patch: HostPayload): Promise<SshHostSummary>
+}
 
 /** Host form dialog props. */
 export interface HostFormDialogProps {
-  api: SshApi
+  api: HostFormApi
   /** The host being edited; null/undefined means create. */
   editing?: SshHostSummary | null
   onClose: () => void
@@ -74,6 +79,7 @@ function blankOf(editing: SshHostSummary | null | undefined): FormState {
 
 /** The create/edit host modal. */
 export function HostFormDialog({ api, editing, onClose, onSaved }: HostFormDialogProps) {
+  useI18nRevision()
   const [form, setForm] = useState<FormState>(() => blankOf(editing))
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)

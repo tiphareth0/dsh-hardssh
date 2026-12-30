@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 
 import { act } from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SshApi } from '../../src/client/ssh/api.ts'
 import { connectHost } from '../../src/client/connect-host.ts'
+import { setLanguage } from '../../src/client/i18n.ts'
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+beforeEach(() => { setLanguage(true) })
 
 afterEach(() => {
   document.body.innerHTML = ''

@@ -11,7 +11,7 @@ import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import type { SshApi, TerminalConnection } from '../api.ts'
 import { XTERM_CSS } from './xterm.css.ts'
-import { tt } from './helpers.ts'
+import { tt } from '../../i18n.ts'
 import css from './panel.module.css'
 
 /** Terminal tab props. */

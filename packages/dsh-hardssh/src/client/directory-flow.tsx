@@ -25,10 +25,12 @@ import { createPortal } from 'react-dom'
 // the ui-workspace package, plus the DirectoryFlowOwnerProps contract.
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type { DirectoryFlowOwnerProps } from '@deepseek-ai/dsh-client-ui-workspace/client'
+import type { HostPayload, SshHostSummary } from '../ssh/protocol.ts'
 import type { SshWorkspaceRecord } from '../protocol.ts'
-import { tt } from './text.ts'
+import { tt, useI18nRevision } from './i18n.ts'
 import css from './workspace.module.css'
 import { CloudIcon, ComputerIcon } from './icons.tsx'
+import { AddHostDialog } from './components/AddHostDialog.tsx'
 import { checkLocalWorkspacePath } from './local-workspace-path.ts'
 
 /** The injected face: host native picker + our workspace manager API. */
@@ -40,13 +42,7 @@ export interface DirectoryFlowInjected {
   /** List configured SSH hosts (host API). */
   listHosts: () => Promise<Array<{ alias: string; host: string; port: number; user: string }>>
   /** Create a new SSH host (dsh-ssh host store; auth is required). */
-  createHost: (input: {
-    alias: string
-    host: string
-    port?: number
-    user: string
-    auth: { kind: 'password'; password: string } | { kind: 'key'; keyPath: string; passphrase?: string }
-  }) => Promise<{ alias: string; host: string; port: number; user: string }>
+  createHost: (payload: HostPayload) => Promise<SshHostSummary>
   /** Browse a remote directory (host API). */
   listRemoteDir: (alias: string, path?: string) => Promise<{ path: string; entries: Array<{ name: string; type: 'dir' | 'file' | 'other'; size: number; mtimeMs: number }> }>
   /** Interactive SSH connection gate: host-key TOFU + session-password
@@ -131,6 +127,7 @@ function findAddWorkspaceTrigger(): AnchorRect | undefined {
  * `busy`) never launch a second flow.
  */
 export function DirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFlowInjected): ReactElement | null {
+  useI18nRevision()
   const { open, busy, onPicked, onCancel, onError } = props
   const outcome = useRef(props)
   outcome.current = props
@@ -144,17 +141,14 @@ export function DirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFlowInje
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [anchor, setAnchor] = useState<AnchorRect | undefined>(undefined)
-  // "Add server…" mini-form inside the SSH branch.
+  // "Add server…" modal inside the SSH branch.
   const [addingHost, setAddingHost] = useState(false)
-  const [newHost, setNewHost] = useState({ alias: '', host: '', port: '22', user: '', password: '' })
-  const [savingHost, setSavingHost] = useState(false)
   const openRef = useRef(open)
   openRef.current = open
   const localPickRequestSequence = useRef(0)
   const hostsRequestSequence = useRef(0)
   const directoryRequestSequence = useRef(0)
   const createWorkspaceRequestSequence = useRef(0)
-  const createHostRequestSequence = useRef(0)
   /** dirPath before entering the browse view, restored by its Cancel button. */
   const previousDirPathRef = useRef('')
 
@@ -170,10 +164,8 @@ export function DirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFlowInje
     setDirEntries([])
     setLoading(false)
     setCreating(false)
-    setSavingHost(false)
     setError(null)
     setAddingHost(false)
-    setNewHost({ alias: '', host: '', port: '22', user: '', password: '' })
     setAnchorRect()
     // Lazy-load the host list for the SSH branch. A later refresh (for
     // example after adding a host) supersedes this request.
@@ -198,7 +190,6 @@ export function DirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFlowInje
       hostsRequestSequence.current += 1
       directoryRequestSequence.current += 1
       createWorkspaceRequestSequence.current += 1
-      createHostRequestSequence.current += 1
     }
   }, [open])
 
@@ -376,50 +367,27 @@ export function DirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFlowInje
     }
   }
 
-  /** Save a newly-added SSH host, refresh the list, select it, and close the
-   *  add-server form. The password is OPTIONAL at creation — adding never
-   *  connects; the credential is asked when browsing/connecting starts. */
-  const saveHost = async (): Promise<void> => {
-    if (newHost.alias.trim() === '' || newHost.host.trim() === '' || newHost.user.trim() === '') {
-      setError(tt('host.needFields'))
-      return
-    }
-    const request = ++createHostRequestSequence.current
-    setSavingHost(true)
-    setError(null)
+  /** Refresh the host list after the shared create-host dialog saves. */
+  const handleHostSaved = (created: SshHostSummary): void => {
+    setHost(created.alias)
+    setAddingHost(false)
+    const request = ++hostsRequestSequence.current
     try {
-      const created = await props.createHost({
-        alias: newHost.alias.trim(),
-        host: newHost.host.trim(),
-        port: Number.parseInt(newHost.port, 10) || 22,
-        user: newHost.user.trim(),
-        auth: { kind: 'password', password: newHost.password },
-      })
-      if (request !== createHostRequestSequence.current || !openRef.current) return
-      const hostsRequest = ++hostsRequestSequence.current
-      const list = await props.listHosts()
-      if (
-        request !== createHostRequestSequence.current
-        || hostsRequest !== hostsRequestSequence.current
-        || !openRef.current
-      ) return
-      setHosts(list)
-      setHost(created.alias)
-      setAddingHost(false)
-      setNewHost({ alias: '', host: '', port: '22', user: '', password: '' })
-    } catch (e: unknown) {
-      if (request === createHostRequestSequence.current && openRef.current) {
-        setError(e instanceof Error ? e.message : String(e))
-      }
-    } finally {
-      if (request === createHostRequestSequence.current && openRef.current) setSavingHost(false)
+      void props.listHosts().then(
+        (list) => {
+          if (request === hostsRequestSequence.current && openRef.current) setHosts(list)
+        },
+        () => undefined,
+      )
+    } catch {
+      // The saved host is already selected; a list refresh failure is non-fatal.
     }
   }
 
   // Position the dropdown under the trigger, clamped inside the viewport.
   // The "add server" mini-form is taller — give it room so nothing clips.
   const menuWidth = choice === 'menu' ? 200 : 360
-  const menuHeight = addingHost ? Math.min(560, window.innerHeight - 16) : 320
+  const menuHeight = 320
   const rawTop = anchor !== undefined ? anchor.bottom + 4 : 56
   const rawLeft = anchor !== undefined ? anchor.left : Math.max(8, window.innerWidth - menuWidth - 8)
   const top = Math.max(8, Math.min(rawTop, window.innerHeight - menuHeight - 8))
@@ -428,6 +396,16 @@ export function DirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFlowInje
   // trigger near the right edge (or a narrow window) shrinks the card instead of
   // letting its content overflow and be clipped.
   const width = Math.max(220, Math.min(menuWidth, window.innerWidth - left - 8))
+
+  if (addingHost) {
+    return (
+      <AddHostDialog
+        createHost={props.createHost}
+        onClose={() => setAddingHost(false)}
+        onSaved={handleHostSaved}
+      />
+    )
+  }
 
   return createPortal(
     <div
@@ -482,40 +460,7 @@ export function DirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFlowInje
 
         {choice === 'ssh' && (
           <div className={css.dialogGrid}>
-            {addingHost ? (
-              <>
-                <div style={{ gridColumn: '1 / -1', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                  <label className={css.field}>
-                    <span>{tt('dialog.alias')}</span>
-                    <input value={newHost.alias} onChange={(e) => setNewHost((p) => ({ ...p, alias: e.target.value }))} placeholder="my-server" spellCheck={false} />
-                  </label>
-                  <label className={css.field}>
-                    <span>{tt('dialog.host')}</span>
-                    <input value={newHost.host} onChange={(e) => setNewHost((p) => ({ ...p, host: e.target.value }))} placeholder="1.2.3.4" spellCheck={false} />
-                  </label>
-                  <label className={css.field}>
-                    <span>{tt('dialog.port')}</span>
-                    <input value={newHost.port} onChange={(e) => setNewHost((p) => ({ ...p, port: e.target.value }))} inputMode="numeric" spellCheck={false} />
-                  </label>
-                  <label className={css.field}>
-                    <span>{tt('dialog.user')}</span>
-                    <input value={newHost.user} onChange={(e) => setNewHost((p) => ({ ...p, user: e.target.value }))} placeholder="root" spellCheck={false} />
-                  </label>
-                  <label className={css.field} style={{ gridColumn: '1 / -1' }}>
-                    <span>{tt('dialog.password')}</span>
-                    <input type="password" value={newHost.password} onChange={(e) => setNewHost((p) => ({ ...p, password: e.target.value }))} spellCheck={false} />
-                    <span className={css.hostMeta}>{tt('dialog.passwordHint')}</span>
-                  </label>
-                </div>
-                <div className={css.dialogActions} style={{ gridColumn: '1 / -1' }}>
-                  <button type="button" className={css.button} onClick={() => setAddingHost(false)} disabled={savingHost}>{tt('create.cancel')}</button>
-                  <button type="button" className={`${css.button} ${css.buttonPrimary}`} onClick={() => void saveHost()} disabled={savingHost}>
-                    {savingHost ? tt('create.connecting') : tt('host.save')}
-                  </button>
-                </div>
-              </>
-            ) : (
-              <>
+            <>
                 <label className={css.field} style={{ gridColumn: '1 / -1' }}>
                   <span>{tt('create.host')}</span>
                   <select value={host} disabled={loading} onChange={(event) => setHost(event.target.value)}>
@@ -548,16 +493,13 @@ export function DirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFlowInje
                   <span>{tt('create.titleLabel')}</span>
                   <input value={title} onChange={(event) => setTitle(event.target.value)} placeholder={tt('create.titlePlaceholder')} spellCheck={false} />
                 </label>
-              </>
-            )}
-            {!addingHost && (
-              <div className={css.dialogActions} style={{ gridColumn: '1 / -1' }}>
-                <button type="button" className={css.button} onClick={() => setChoice('menu')} disabled={busy || creating || loading}>{tt('create.cancel')}</button>
-                <button type="button" className={`${css.button} ${css.buttonPrimary}`} disabled={busy || creating || loading} onClick={() => void createSsh()}>
-                  {creating ? tt('create.connecting') : tt('create.submit')}
-                </button>
-              </div>
-            )}
+            </>
+            <div className={css.dialogActions} style={{ gridColumn: '1 / -1' }}>
+              <button type="button" className={css.button} onClick={() => setChoice('menu')} disabled={busy || creating || loading}>{tt('create.cancel')}</button>
+              <button type="button" className={`${css.button} ${css.buttonPrimary}`} disabled={busy || creating || loading} onClick={() => void createSsh()}>
+                {creating ? tt('create.connecting') : tt('create.submit')}
+              </button>
+            </div>
           </div>
         )}
 

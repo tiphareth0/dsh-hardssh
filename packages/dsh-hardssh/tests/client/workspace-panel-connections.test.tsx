@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { WorkspaceManager } from '../../src/client/state.ts'
 import type { SshApi } from '../../src/client/ssh/api.ts'
 import { WorkspaceManagerPanel } from '../../src/client/workspace-panel.tsx'
-import { setLanguage } from '../../src/client/text.ts'
+import { setLanguage } from '../../src/client/i18n.ts'
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 

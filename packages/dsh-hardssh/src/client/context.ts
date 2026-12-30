@@ -28,6 +28,9 @@ export interface ClientContext {
   }
   locale: {
     register(namespace: string, dictionaries: Record<string, unknown>): unknown
+    getLocale?(): { active?: string }
+    getSnapshot?(): { active?: string }
+    subscribe(listener: () => void): () => void
   }
   sessions: {
     list: {

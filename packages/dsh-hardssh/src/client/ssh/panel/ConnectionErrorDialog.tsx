@@ -1,5 +1,5 @@
 /** User-visible terminal connection failure surfaced by the Session connect gate. */
-import { tt } from './helpers.ts'
+import { tt, useI18nRevision } from '../../i18n.ts'
 import css from './panel.module.css'
 
 export interface ConnectionErrorDialogProps {
@@ -10,6 +10,7 @@ export interface ConnectionErrorDialogProps {
 
 /** A small acknowledgement dialog for non-interactive SSH connection failures. */
 export function ConnectionErrorDialog({ alias, detail, onClose }: ConnectionErrorDialogProps) {
+  useI18nRevision()
   return (
     <div className={css.modalBackdrop} onClick={onClose}>
       <div className={css.modal} role="alertdialog" aria-modal="true" aria-labelledby="dsh-ssh-connection-error-title" onClick={event => { event.stopPropagation() }}>
