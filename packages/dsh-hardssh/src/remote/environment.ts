@@ -39,6 +39,26 @@ function cacheFor(engine: SshEngine): Map<string, EnvironmentCacheEntry> {
   return byAlias
 }
 
+/** Host-level remote environment initialization settings (all optional). */
+export interface RemoteEnvInitConfig {
+  envInitMode?: 'login' | 'interactive-login' | 'none'
+  envInitScript?: string
+  pathPrepend?: string[]
+}
+
+function envConfigFor(engine: SshEngine, alias: string): RemoteEnvInitConfig {
+  try {
+    const lookup = (engine as unknown as { findEntry?: (name: string) => RemoteEnvInitConfig | undefined }).findEntry
+    return lookup?.call(engine, alias) ?? {}
+  } catch {
+    return {}
+  }
+}
+
+function envCacheKey(alias: string, config: RemoteEnvInitConfig): string {
+  return `${alias}\0${JSON.stringify([config.envInitMode ?? 'login', config.envInitScript ?? '', config.pathPrepend ?? []])}`
+}
+
 /**
  * Read + scrub the remote login environment, cached per (engine, alias).
  * Concurrent requests share one fetch; failures are never cached.
@@ -48,35 +68,66 @@ export function readScrubbedRemoteEnvironment(
   alias: string,
 ): Promise<ReadonlyMap<string, string>> {
   const byAlias = cacheFor(engine)
+  const config = envConfigFor(engine, alias)
+  const key = envCacheKey(alias, config)
   const now = Date.now()
-  const existing = byAlias.get(alias)
+  const existing = byAlias.get(key)
   if (existing !== undefined && existing.expiresAt > now && existing.value !== undefined) {
     return Promise.resolve(existing.value)
   }
   if (existing?.pending !== undefined) return existing.pending
-  const pending = fetchScrubbedEnvironment(engine, alias).then(
+  const pending = fetchScrubbedEnvironment(engine, alias, config).then(
     (value) => {
-      byAlias.set(alias, { expiresAt: Date.now() + ENVIRONMENT_TTL_MS, value })
+      byAlias.set(key, { expiresAt: Date.now() + ENVIRONMENT_TTL_MS, value })
       return value
     },
     (error: unknown) => {
       // A failed read must not poison the cache: drop it so the next call retries.
-      byAlias.delete(alias)
+      byAlias.delete(key)
       throw error
     },
   )
-  byAlias.set(alias, { expiresAt: 0, pending })
+  byAlias.set(key, { expiresAt: 0, pending })
   return pending
 }
 
 /** Drop cached environments for one alias (call after a host config change). */
 export function invalidateRemoteEnvironment(engine: SshEngine, alias: string): void {
-  cacheFor(engine).delete(alias)
+  const byAlias = cacheFor(engine)
+  const prefix = `${alias}\0`
+  for (const key of [...byAlias.keys()]) {
+    if (key === alias || key.startsWith(prefix)) byAlias.delete(key)
+  }
 }
 
 /** One `env -0` round-trip, scrubbed (NUL-delimited so values keep newlines/=). */
-async function fetchScrubbedEnvironment(engine: SshEngine, alias: string): Promise<ReadonlyMap<string, string>> {
-  const result = await engine.exec(alias, 'env -0', 10_000)
+async function fetchScrubbedEnvironment(
+  engine: SshEngine,
+  alias: string,
+  config: RemoteEnvInitConfig = {},
+): Promise<ReadonlyMap<string, string>> {
+  const mode = config.envInitMode ?? 'login'
+  const script = config.envInitScript !== undefined && config.envInitScript.trim() !== ''
+    ? `${config.envInitScript}\n`
+    : ''
+  const shellCommand = (flags: '-lc' | '-lic'): string => {
+    const payload = `${script}env -0`
+    return `"${'${SHELL:-/bin/sh}'}" ${flags} ${quoteShellArg(payload)}`
+  }
+  const run = async (command: string, timeoutMs: number) => engine.exec(alias, command, timeoutMs)
+  let result: Awaited<ReturnType<typeof run>>
+  if (mode === 'none') {
+    result = await run(`${script}env -0`, 6_000)
+  } else if (mode === 'interactive-login') {
+    try {
+      result = await run(shellCommand('-lic'), 8_000)
+      if (!result.success) result = await run(shellCommand('-lc'), 6_000)
+    } catch {
+      result = await run(shellCommand('-lc'), 6_000)
+    }
+  } else {
+    result = await run(shellCommand('-lc'), 6_000)
+  }
   if (!result.success) {
     throw new Error(`subprocess-ssh: cannot read the remote environment: ${result.stderr.trim() || 'unknown error'}`)
   }
@@ -90,6 +141,11 @@ async function fetchScrubbedEnvironment(engine: SshEngine, alias: string): Promi
     environment.set(name, record.slice(separator + 1))
   }
   const scrubbed = scrubRemoteEnvironment(environment)
+  if (config.pathPrepend !== undefined && config.pathPrepend.length > 0) {
+    const current = scrubbed.get('PATH') ?? ''
+    const prefix = config.pathPrepend.filter(entry => entry !== '')
+    scrubbed.set('PATH', [...prefix, ...(current === '' ? [] : [current])].join(':'))
+  }
   if (!scrubbed.has('HOME')) {
     // A stripped account (or a shell that exports no HOME) makes every
     // `$HOME/...` resolve to `/`, which is exactly how site scripts end up

@@ -9,6 +9,13 @@
 - **升级到 DSH 0.4.0-rc.2 / Cordis 4.3**：改用 `Context.root` symbol 获取根 scope（不再访问 `ctx.root`）；补齐 0.4 `FileSystem` 契约（`writeBytes` / `patchText` / `deleteFile` / `moveFile` / `watch` / `processPathFromHostPath`）、显式 route auth、4 个 `directoryFlow` 槽位、`SettingsForms` 兼容探测与 `@deepseek-ai/dsh-fs-patch` 契约。`peerDependencies` 改为 `>=0.4.0-rc.2`；旧 0.1.x/0.2.x 线不再支持。
 - 新增 `compat/dsh-0.4.0-rc.2.json` 与 `tests/cordis-root-compat.test.ts`；CI 兼容矩阵只保留 `dsh-0.4.0-rc.2`。
 
+### 通用底座架构（执行手册二：M2–M4）
+
+- **M2 瘦身与 A 类插件 0 修改闭环**：新增共享无 Node 依赖的 `src/shared/path-utils.ts`；新增 `src/runtime/{types,service,workspace-store,call-context,ambient-hooks}.ts`，以 Cordis 服务 `ctx.workspaceRuntime` 提供统一 `WorkspaceTarget`（fs/subprocess/fsPromises/childProcess/transfer/network/状态订阅），且不向第三方暴露 Vault、凭据或 SshEngine。`SwitchSubprocessRuntime` 支持本地解析命令到远端裸命令还原、远端解析结果、ambient 远端回退、argv/env 锚点翻译（脚本 `-c` 不误改）；`SwitchFileSystem` 支持 ambient 路由与 sandboxPolicy 远端坐标翻译，`SshFileSystem` 强制 read-only/workspace-write 校验、自适应轮询 watch 与短 TTL SFTP 元数据缓存；新增可配置远端环境初始化（`envInitMode`/`envInitScript`/`pathPrepend`、`refreshRemoteEnvironment`）。宿主配置/连接池增加连接状态订阅，非幂等写断连结果不明返回 `REMOTE_DISCONNECTED_OUTCOME_UNKNOWN`。
+- **M3 公共 SDK 与 MCP over SSH**：新增 `src/sdk/`（fsPromises 10 方法 + errno 映射、childProcess spawn/execFile、StagingManager 哈希暂存/版本校验回写/LRU 清理、引用计数 PortForwardManager）与 `src/mcp-bridge/`（stdio Transport、带随机 Bearer token 的环回 WebSocket 桥、descriptor `0600`、`dsh-hardssh-mcp-bridge` CLI）；主插件自动启动并在卸载时关闭桥接服务；新增 `./runtime` 与 `./mcp-bridge` 导出。受 DSH `FileSystem` 契约限制，fsPromises 的递归 rm 无法删除符号链接或空目录本身，mkdir 使用临时 marker 文件实现，已在文档中标注。
+- **M4 Plane 1 `ctx.execHosts` 桥接**：新增 `src/exec-host-bridge/`（动态解析 daemon banner/SHA-256、基于 ssh2 的 `ExecHostTransport` open/copy、Node 版本探测、无 Node 返回 `EXEC_HOST_SSH_NODE_NOT_FOUND`、`agent/created` 绑定与失败不阻断回落 Plane 2、冲突检测、健康状态 `execHostBridge`）；插件配置新增 `execHostBridge: 'auto' | 'off'`。当前官方 exec-host 检查包未安装在仓库 `devDependencies` 中，因此以假引擎/临时 daemon 源码完成单元测试，尚未运行真实官方 daemon 的端到端握手。
+- **清理与兼容边界**：删除 `src/ssh/ssh-config-write.ts`、`src/client/migrate.ts` 及对应孤测，删除未使用的 `mobileBundle()`；`src/base/**`、`src/providers/local/`、`src/backend.ts` 暂作为兼容层保留（现有测试与内部装配仍引用），God File 拆分、客户端 i18n 合并与共享 connection-status store 尚未完成。当前完整套件：105 个测试文件 / 931 通过 / 4 跳过。
+
 ### 后端修复与加固
 
 - **安全/边界**：默认私钥仅在密钥认证且未显式 `keyPath` 时探测；显式 `keyPath` 缺失立即报错；密码主机不自动加载默认私钥；PKCS#8 加密私钥识别；主机密钥 `trust()` 校验用户确认的指纹；Path traversal / dangling symlink 下载逃逸 / glob 搜索锚点与多 positional 路径收敛；命令策略正确解包 `sudo`/`timeout`/`bash -lc`；vault 锁定计数、并发代际与最长优先脱敏；账本损坏隔离、临时文件校验后原子恢复、不再被冻结 marker id 否决合法备份。

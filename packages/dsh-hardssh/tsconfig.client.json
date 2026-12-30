@@ -30,7 +30,7 @@
     "src/client-http.ts",
     "src/protocol.ts",
     "src/ssh/protocol.ts",
-    "src/base/anchor-path.ts",
+      "src/shared/path-utils.ts",
     "src/client/css-modules.d.ts"
   ]
 }

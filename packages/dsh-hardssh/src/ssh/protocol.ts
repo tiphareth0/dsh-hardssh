@@ -59,6 +59,12 @@ export interface SshHostEntry {
    * lines) plus an operator `hint`. Absent/empty = NO interception (default).
    */
   commandPolicy?: SshCommandPolicy
+  /** Remote shell environment initialisation mode (default 'login'). */
+  envInitMode?: 'login' | 'interactive-login' | 'none'
+  /** Optional shell snippet run before dumping the remote environment. */
+  envInitScript?: string
+  /** Extra PATH entries prepended to the remote process environment. */
+  pathPrepend?: string[]
   createdAt: number
   updatedAt: number
 }
@@ -79,6 +85,12 @@ export interface SshHostSummary {
   location?: string
   /** Per-host command guard policy (see SshHostEntry). */
   commandPolicy?: SshCommandPolicy
+  /** Remote shell environment initialisation mode (default 'login'). */
+  envInitMode?: 'login' | 'interactive-login' | 'none'
+  /** Optional shell snippet run before dumping the remote environment. */
+  envInitScript?: string
+  /** Extra PATH entries prepended to the remote process environment. */
+  pathPrepend?: string[]
   createdAt: number
   updatedAt: number
 }
@@ -184,6 +196,12 @@ export interface HostPayload {
   location?: string
   /** Per-host command guard policy (create/update payload). */
   commandPolicy?: SshCommandPolicy
+  /** Remote shell environment initialisation mode (default 'login'). */
+  envInitMode?: 'login' | 'interactive-login' | 'none'
+  /** Optional shell snippet run before dumping the remote environment. */
+  envInitScript?: string
+  /** Extra PATH entries prepended to the remote process environment. */
+  pathPrepend?: string[]
 }
 
 /** Import outcome from ~/.ssh/config. */
@@ -222,7 +240,7 @@ export type TerminalClientFrame =
 
 /** Host-side compatibility/degradation state exposed to the client. */
 export type HardsshHealthState = 'ready' | 'degraded' | 'failed'
-export type HardsshHealthFeature = 'sshTools' | 'workspaceCore' | 'fsRouting' | 'subprocessRouting'
+export type HardsshHealthFeature = 'sshTools' | 'workspaceCore' | 'fsRouting' | 'subprocessRouting' | 'execHostBridge'
 export interface HardsshFeatureHealth {
   state: HardsshHealthState
   reason?: string

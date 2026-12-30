@@ -19,6 +19,8 @@ import type {
 import type { Context } from '@deepseek-ai/cordis'
 import { isClientSearchHelperPath, searchBridgeRefusal } from '../remote/search-bridge.ts'
 import { logTerminalDiagnostic } from '../terminal-diagnostic.ts'
+import { currentAmbientWorkspaceId } from '../runtime/call-context.ts'
+import { isPathUnderAnchor, translateAnchorPath } from '../shared/path-utils.ts'
 import {
   delegateOrLocalTerminalEnvironment,
   sanitizeTerminalArgv,
@@ -53,6 +55,10 @@ export interface SwitchSubprocessDeps {
    *  and was taken for a server path — the remote command `cd`-ed into a
    *  directory that does not exist on the host. Absent = no rewriting. */
   remoteCwd?(cwd: string | undefined): string | undefined
+  /** Anchor/remote-root pair for a cwd, enabling argv/env anchor translation. */
+  remoteAnchor?(cwd: string | undefined): { anchorPath: string; remoteRoot: string } | undefined
+  /** Resolve an ambient workspace id to its remote runtime (for ALS fallback). */
+  worldForWorkspace?(workspaceId: string): SubprocessRuntime | undefined
 }
 
 const DEFAULT_CLIENT_TOOL_NAMES = ['pwsh', 'powershell', 'cmd'] as const
@@ -76,10 +82,104 @@ function isClientNativeExecutable(exe: string, names: ReadonlyArray<string>): bo
   return names.includes(exe)
 }
 
+/** Normalize an executable key for the resolution map (Windows case/slash-insensitive). */
+export function normalizeExeKey(path: string): string {
+  if (/^[a-zA-Z]:/.test(path) || path.includes('\\')) return path.replace(/\\/g, '/').toLowerCase()
+  return path
+}
+
+/** Translate one argument that IS an anchor path or `--flag=<anchor path>`. */
+function translateAnchorArgument(argument: string, anchorPath: string, remoteRoot: string): string {
+  const translateIfAnchor = (value: string): string | undefined => {
+    if (!isPathUnderAnchor(anchorPath, value)) return undefined
+    const translated = translateAnchorPath(anchorPath, remoteRoot, value)
+    return translated === value ? undefined : translated
+  }
+  const direct = translateIfAnchor(argument)
+  if (direct !== undefined) return direct
+  const equals = argument.indexOf('=')
+  if (equals > 0 && argument[0] === '-') {
+    const translated = translateIfAnchor(argument.slice(equals + 1))
+    if (translated !== undefined) return `${argument.slice(0, equals + 1)}${translated}`
+  }
+  return argument
+}
+
+/**
+ * Translate anchor paths embedded in spawn arguments. `argv[0]` is untouched;
+ * the script argument after a shell `-c` is deliberately skipped (never rewrite
+ * arbitrary script text).
+ */
+export function translateAnchorInArgv(
+  argv: readonly string[],
+  anchorPath: string,
+  remoteRoot: string,
+): readonly string[] {
+  if (argv.length === 0) return argv
+  const shell = /^(?:.*[\\/])?(?:ba|z|k|da)?sh$/i.test(argv[0] ?? '')
+  let changed = false
+  let skipNext = false
+  const out = argv.map((argument, index) => {
+    if (index === 0) return argument
+    if (skipNext) {
+      skipNext = false
+      return argument
+    }
+    if (shell && argument === '-c') {
+      skipNext = true
+      return argument
+    }
+    const translated = translateAnchorArgument(argument, anchorPath, remoteRoot)
+    if (translated !== argument) changed = true
+    return translated
+  })
+  return changed ? out : argv
+}
+
+/** Translate anchor-path values in an environment object. */
+export function translateAnchorInEnv<T extends Readonly<Record<string, string | undefined>>>(
+  env: T | undefined,
+  anchorPath: string,
+  remoteRoot: string,
+): T | undefined {
+  if (env === undefined) return env
+  let changed = false
+  const out: Record<string, string | undefined> = { ...env }
+  for (const [name, value] of Object.entries(env)) {
+    if (typeof value !== 'string' || !isPathUnderAnchor(anchorPath, value)) continue
+    const translated = translateAnchorPath(anchorPath, remoteRoot, value)
+    if (translated !== value) {
+      out[name] = translated
+      changed = true
+    }
+  }
+  return (changed ? out : env) as T
+}
+
 /** Workspace-routing subprocess facade. */
 export class SwitchSubprocessRuntime extends SubprocessRuntime {
+  /** max entries in the lookup caches; oldest insertion dropped first. */
+  private static readonly RESOLUTION_CACHE_MAX = 512
+  private readonly localResolvedToRaw = new Map<string, string>()
+  private readonly remoteResolvedPaths = new Set<string>()
+
   constructor(ctx: Context, private readonly deps: SwitchSubprocessDeps) {
     super(ctx)
+  }
+
+  private remember(map: Map<string, string>, key: string, value: string): void {
+    if (map.has(key)) map.delete(key)
+    else if (map.size >= SwitchSubprocessRuntime.RESOLUTION_CACHE_MAX) {
+      const oldest = map.keys().next().value
+      if (oldest !== undefined) map.delete(oldest)
+    }
+    map.set(key, value)
+  }
+
+  private ambientWorld(): SubprocessRuntime | undefined {
+    const workspaceId = currentAmbientWorkspaceId()
+    if (workspaceId === undefined) return undefined
+    return this.deps.worldForWorkspace?.(workspaceId)
   }
 
   /** The runtime for one spec (by its cwd); undefined means LOCAL. */
@@ -120,17 +220,43 @@ export class SwitchSubprocessRuntime extends SubprocessRuntime {
       throw searchBridgeRefusal(exe)
     }
     // A client binary runs HERE, where the client anchor really exists.
+    // Step 2: a path resolved by the remote runtime (e.g. remote python3).
+    if (this.remoteResolvedPaths.has(exe)) return { runtime, spec: this.remoteSpec(spec) }
+    // Step 3: a local resolver result mapped back to the bare command name.
+    const mappedRaw = this.localResolvedToRaw.get(normalizeExeKey(exe))
+    if (mappedRaw !== undefined && spec.argv !== undefined && spec.argv.length > 0) {
+      return { runtime, spec: this.remoteSpec({ ...spec, argv: [mappedRaw, ...spec.argv.slice(1)] }) }
+    }
+    // Step 4/5: explicit client tools and Windows-format executables run locally.
     if (isClientNativeExecutable(exe, names)) return { runtime: this.deps.local, spec }
     return { runtime, spec: this.remoteSpec(spec) }
   }
 
   /** The spec a REMOTE runtime must see: its cwd is rewritten from the client
    *  anchor to the workspace's remote root (see `SwitchSubprocessDeps.remoteCwd`). */
-  private remoteSpec<S extends { cwd?: string }>(spec: S): S {
+  private remoteSpec<S extends { cwd?: string; argv?: readonly string[]; env?: Readonly<Record<string, string | undefined>> }>(spec: S): S {
     const cwd = spec.cwd
-    if (cwd === undefined || this.deps.remoteCwd === undefined) return spec
-    const translated = this.deps.remoteCwd(cwd)
-    return translated === undefined || translated === cwd ? spec : { ...spec, cwd: translated }
+    if (cwd === undefined) return spec
+    let anchorInfo = this.deps.remoteAnchor?.(cwd)
+    const translated = this.deps.remoteCwd?.(cwd)
+    if (anchorInfo === undefined && translated !== undefined && translated !== cwd) {
+      // Best effort when only remoteCwd is wired: for the common anchor-cwd
+      // case the cwd itself IS the anchor.
+      anchorInfo = { anchorPath: cwd, remoteRoot: translated }
+    }
+    let next: S = spec
+    if (translated !== undefined && translated !== cwd) next = { ...next, cwd: translated }
+    if (anchorInfo !== undefined) {
+      if (next.argv !== undefined) {
+        const argv = translateAnchorInArgv(next.argv, anchorInfo.anchorPath, anchorInfo.remoteRoot)
+        if (argv !== next.argv) next = { ...next, argv }
+      }
+      if (next.env !== undefined) {
+        const env = translateAnchorInEnv(next.env, anchorInfo.anchorPath, anchorInfo.remoteRoot)
+        if (env !== next.env) next = { ...next, env }
+      }
+    }
+    return next
   }
 
   /** @inheritdoc */
@@ -144,10 +270,35 @@ export class SwitchSubprocessRuntime extends SubprocessRuntime {
     // makes the official resolver THROW "is not an executable file", and the
     // sidebar terminal resolves its shell here BEFORE spawning — so answering
     // with a real executable is the only place that actually fixes it.
+    const names = this.deps.clientToolNames ?? DEFAULT_CLIENT_TOOL_NAMES
+    const isBare = command !== '' && !command.includes('/') && !command.includes('\\') && !/^[a-zA-Z]:/.test(command)
+    const forcedClient = names.includes(command)
     try {
       const resolved = await this.deps.local.resolveExecutable(command, env, signal)
-      return spawnableShellFor(resolved) ?? resolved
+      const answer = spawnableShellFor(resolved) ?? resolved
+      if (isBare && !forcedClient) this.remember(this.localResolvedToRaw, normalizeExeKey(resolved), command)
+      return answer
     } catch (error) {
+      // A bare command missing locally may still exist on the ambient remote
+      // host (e.g. python3/rsync on a Windows client).
+      if (isBare && !forcedClient) {
+        const ambient = this.ambientWorld()
+        if (ambient !== undefined) {
+          try {
+            const remote = await ambient.resolveExecutable(command, env, signal)
+            if (this.remoteResolvedPaths.size >= SwitchSubprocessRuntime.RESOLUTION_CACHE_MAX) {
+              const oldest = this.remoteResolvedPaths.values().next().value
+              if (oldest !== undefined) this.remoteResolvedPaths.delete(oldest)
+            }
+            this.remoteResolvedPaths.add(remote)
+            return remote
+          } catch (remoteError) {
+            const fallback = spawnableShellFor(command)
+            if (fallback !== undefined) return fallback
+            throw remoteError
+          }
+        }
+      }
       const fallback = spawnableShellFor(command)
       if (fallback !== undefined) return fallback
       throw error

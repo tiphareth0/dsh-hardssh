@@ -24,7 +24,6 @@ import { NS, dictionaries, type WorkspaceKey } from './locales.ts'
 import { WorkspaceManager } from './state.ts'
 import { setLanguage, tt } from './text.ts'
 import { registerWorkspacePanel } from './workspace-panel-entry.tsx'
-import { migrateLegacySessionMemory } from './migrate.ts'
 import { DirectoryFlow } from './directory-flow.tsx'
 import { connectHost, subscribeConnectState } from './connect-host.ts'
 import { mountWorkspaceBadges, type WorkspaceBadgesHandle } from './workspace-badges.ts'
@@ -368,14 +367,6 @@ export function apply(ctx: ClientContext): void {
   } catch (error) {
     console.warn('[dsh-hardssh] mount failed:', error)
   }
-
-  // One-time migration: the old build tracked a per-session GLOBAL local⇄remote
-  // mode in localStorage (`ssh-session-state:<id>`). Convert every remembered
-  // remote target into a real SSH-bound workspace record, then forget the
-  // legacy state. Runs async and best-effort; a failure only logs.
-  void migrateLegacySessionMemory(api).catch((error: unknown) => {
-    console.warn('[dsh-hardssh] legacy migration skipped:', error)
-  })
 
   // Language mirroring (the shell owns <html lang>; the dictionary follows).
   const syncLanguage = (): void => {

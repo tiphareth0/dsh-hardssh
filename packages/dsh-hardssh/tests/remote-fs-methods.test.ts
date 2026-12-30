@@ -146,6 +146,26 @@ describe('SshFileSystem 0.4.0 contract methods', () => {
     expect(engine.commands.some(command => command.startsWith('chmod '))).toBe(false)
   })
 
+  it('enforces remote read-only and workspace-write sandbox policies (M2.4)', async () => {
+    const { fs, engine } = setup()
+    const target = await fs.resolve('/w/guarded.txt')
+    await expect(fs.writeText(target, 'nope', undefined, undefined, {
+      mode: 'read-only', workspaceRoot: '/w',
+    } as never)).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+    expect(engine.files.has('/w/guarded.txt')).toBe(false)
+
+    await expect(fs.writeText(target, 'nope', undefined, undefined, {
+      mode: 'workspace-write', workspaceRoot: '/other',
+    } as never)).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+    expect(engine.files.has('/w/guarded.txt')).toBe(false)
+
+    // Allowed write under the policy root succeeds.
+    await fs.writeText(target, 'allowed', undefined, undefined, {
+      mode: 'workspace-write', workspaceRoot: '/w',
+    } as never)
+    expect(engine.files.get('/w/guarded.txt')!.data.toString()).toBe('allowed')
+  })
+
   it('patchText applies hunks, preserves CRLF, and reports FS_PATCH_MISMATCH / FS_STALE_VERSION', async () => {
     const { fs, engine } = setup()
     const { target, outcome } = await writeFile(fs, '/w/a.txt', 'line1\r\nline2\r\n')

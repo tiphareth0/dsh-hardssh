@@ -130,6 +130,13 @@ export function validateHostPayload(
     const policyError = validateCommandPolicy(p.commandPolicy)
     if (policyError !== undefined) return policyError
   }
+  if (p.envInitMode !== undefined && p.envInitMode !== 'login' && p.envInitMode !== 'interactive-login' && p.envInitMode !== 'none') {
+    return "envInitMode must be 'login', 'interactive-login' or 'none'"
+  }
+  if (p.envInitScript !== undefined && typeof p.envInitScript !== 'string') return 'envInitScript must be a string'
+  if (p.pathPrepend !== undefined && (!Array.isArray(p.pathPrepend) || p.pathPrepend.some(entry => typeof entry !== 'string' || entry === ''))) {
+    return 'pathPrepend must be an array of non-empty strings'
+  }
   return undefined
 }
 
@@ -222,6 +229,9 @@ export class HostStore {
       tags: [...entry.tags],
       ...(entry.location !== undefined ? { location: entry.location } : {}),
       ...(entry.commandPolicy !== undefined ? { commandPolicy: entry.commandPolicy } : {}),
+      ...(entry.envInitMode !== undefined ? { envInitMode: entry.envInitMode } : {}),
+      ...(entry.envInitScript !== undefined ? { envInitScript: entry.envInitScript } : {}),
+      ...(entry.pathPrepend !== undefined ? { pathPrepend: [...entry.pathPrepend] } : {}),
       createdAt: entry.createdAt,
       updatedAt: entry.updatedAt,
     }
@@ -260,6 +270,9 @@ export class HostStore {
       tags: [...(payload.tags ?? [])].map(tag => tag.trim()).filter(tag => tag !== ''),
       location: payload.location?.trim() || undefined,
       ...(payload.commandPolicy !== undefined ? { commandPolicy: payload.commandPolicy } : {}),
+      ...(payload.envInitMode !== undefined ? { envInitMode: payload.envInitMode } : {}),
+      ...(payload.envInitScript !== undefined && payload.envInitScript !== '' ? { envInitScript: payload.envInitScript } : {}),
+      ...(payload.pathPrepend !== undefined && payload.pathPrepend.length > 0 ? { pathPrepend: [...payload.pathPrepend] } : {}),
       createdAt: now,
       updatedAt: now,
     }
@@ -321,6 +334,9 @@ export class HostStore {
     if (patch.tags !== undefined) entry.tags = [...patch.tags].map(tag => tag.trim()).filter(tag => tag !== '')
     if (patch.location !== undefined) entry.location = patch.location.trim() || undefined
     if (patch.commandPolicy !== undefined) entry.commandPolicy = patch.commandPolicy
+    if (patch.envInitMode !== undefined) entry.envInitMode = patch.envInitMode
+    if (patch.envInitScript !== undefined) entry.envInitScript = patch.envInitScript || undefined
+    if (patch.pathPrepend !== undefined) entry.pathPrepend = patch.pathPrepend.length > 0 ? [...patch.pathPrepend] : undefined
     entry.updatedAt = Date.now()
     this.save(file)
     return entry

@@ -89,6 +89,24 @@ export function genericFsWorldForNamespace(core: WorkspaceCore, namespace: strin
   }
 }
 
+/** Resolve one ambient workspace id to its fs world (ALS fallback). */
+export function genericFsWorldForWorkspace(core: WorkspaceCore, workspaceId: string): WorkspaceWorld | undefined {
+  if (!core.isReady()) return undefined
+  const record = genericRecordFor(core, workspaceId)
+  if (record === undefined || record.anchor === undefined) return undefined
+  const resolution = core.router.resolveRoute({ workspaceId, path: '/' })
+  const connection = resolution?.connection ?? core.router.fromAnchor(record.anchor.path)
+  if (connection === undefined) return undefined
+  const backend = connection.get('workspace.fs') as FileSystem | undefined
+  if (backend === undefined) return undefined
+  return {
+    backend,
+    namespace: core.router.codec.encode({ workspaceId: record.id, path: '' }),
+    anchorPath: record.anchor.path,
+    remoteRoot: record.location.root,
+  }
+}
+
 /**
  * Refuse a path that sits inside the managed anchor root but is owned by no
  * registered workspace — as a NOT-FOUND answer, not as a fatal error.
@@ -220,6 +238,11 @@ export function apply(ctx: Context): void {
       if (ws === undefined) return undefined
       if (ws.isReady()) markReady()
       return genericFsWorldForNamespace(ws, namespace)
+    },
+    worldForWorkspace: (workspaceId) => {
+      const ws = workspaceCore()
+      if (ws === undefined || !ws.isReady()) return undefined
+      return genericFsWorldForWorkspace(ws, workspaceId)
     },
   })
 }

@@ -68,6 +68,24 @@ export function genericRemoteCwdFor(core: WorkspaceCore, cwd: string): string {
   return translateAnchorPath(record.anchor.path, record.location.root, cwd)
 }
 
+/** Resolve the runtime for an ambient workspace id (ALS fallback). */
+export function genericSubprocessForWorkspace(core: WorkspaceCore, workspaceId: string): SubprocessRuntime | undefined {
+  if (!core.isReady()) return undefined
+  const resolution = core.router.resolveRoute({ workspaceId, path: '/' })
+  const connection = resolution?.connection ?? core.router.fromAnchor(core.ledger.snapshotSync().records.find(record => record.id === workspaceId)?.anchor?.path)
+  return connection?.get('workspace.process') as SubprocessRuntime | undefined
+}
+
+/** Anchor/remote-root pair for a cwd (enables argv/env anchor translation). */
+export function genericRemoteAnchorFor(core: WorkspaceCore, cwd: string | undefined): { anchorPath: string; remoteRoot: string } | undefined {
+  if (cwd === undefined) return undefined
+  const connection = core.router.fromAnchor(cwd)
+  if (connection === undefined) return undefined
+  const record = genericRecordFor(core, connection.workspaceId)
+  if (record?.anchor === undefined) return undefined
+  return { anchorPath: record.anchor.path, remoteRoot: record.location.root }
+}
+
 /** Mount the generic switching subprocess facade. */
 export function apply(ctx: Context): void {
   const localCtx = ctx.isolate('subprocess')
@@ -134,6 +152,11 @@ export function apply(ctx: Context): void {
       }
       return undefined
     },
+    worldForWorkspace: (workspaceId) => {
+      const ws = workspaceCore()
+      if (ws === undefined || !ws.isReady()) return undefined
+      return genericSubprocessForWorkspace(ws, workspaceId)
+    },
     // The runtime above is chosen by cwd; the cwd it RECEIVES must be the
     // server's, not the client anchor that selected it (a POSIX backend reads
     // an absolute anchor as a server path, so the remote command would cd into
@@ -142,6 +165,11 @@ export function apply(ctx: Context): void {
       const ws = workspaceCore()
       if (cwd === undefined || ws === undefined || !ws.isReady()) return cwd
       return genericRemoteCwdFor(ws, cwd)
+    },
+    remoteAnchor: (cwd) => {
+      const ws = workspaceCore()
+      if (ws === undefined || !ws.isReady()) return undefined
+      return genericRemoteAnchorFor(ws, cwd)
     },
   })
 }

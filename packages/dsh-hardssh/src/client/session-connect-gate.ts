@@ -18,7 +18,7 @@
  * @module dsh-hardssh/client/session-connect-gate
  */
 
-import { isPathUnderAnchor, normalizeAnchorPath } from '../base/anchor-path.ts'
+import { isPathUnderAnchor, normalizeAnchorPath } from '../shared/path-utils.ts'
 
 /** The narrow slice of `ctx.sessions.list` this gate reads. Structural on
  *  purpose: the shell's `SessionId`/`SessionSummary` types stay out of the

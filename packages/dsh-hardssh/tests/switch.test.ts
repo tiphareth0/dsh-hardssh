@@ -49,7 +49,7 @@ describe('SwitchFileSystem cwd routing', () => {
     expect(facade.sandboxMode).toBe('workspace-write')
   })
 
-  it('drops a per-call escalation policy on remote worlds but forwards it locally', async () => {
+  it('translates a per-call escalation policy into remote coordinates and forwards it locally unchanged', async () => {
     const localWrite = vi.fn(async () => ({ operation: 'update', version: 'v1', before: null, after: 'x' }))
     const remoteWrite = vi.fn(async () => ({ operation: 'update', version: 'v1', before: null, after: 'x' }))
     const local = { writeText: localWrite, sandboxMode: 'workspace-write' } as unknown as FileSystem
@@ -69,8 +69,9 @@ describe('SwitchFileSystem cwd routing', () => {
 
     await facade.writeText(target('ssh:ws-1:remote-key', '/remote/r/x'), 'x', undefined, undefined, policy)
     expect(remoteWrite).toHaveBeenCalledTimes(1)
-    // The 5th argument is the local-only policy: remote worlds must not receive it.
-    expect(remoteWrite.mock.calls[0][4]).toBeUndefined()
+    // Remote worlds receive the policy with anchor paths translated to the
+    // remote root so SshFileSystem can enforce it on the server paths.
+    expect(remoteWrite.mock.calls[0][4]).toEqual({ mode: 'danger-full-access', workspaceRoot: '/remote/r' })
   })
 
   it('refuses a protected client directory through every path entry point (P1-3)', async () => {

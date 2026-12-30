@@ -19,7 +19,16 @@ import { clientBundle } from './tsdown.client.ts'
 // C-02: ./base is a REAL built entry (src/base/index.ts → lib/base/index.js)
 // so the advertised reusable base is consumable through the package exports
 // map instead of reaching into src/.
-export default clientBundle('@tiphareth/dsh-hardssh', ['src/index.ts', 'src/fs.ts', 'src/subprocess.ts', 'src/workspace.ts', 'src/base/index.ts'], {
+  export default clientBundle('@tiphareth/dsh-hardssh', [
+    'src/index.ts',
+    'src/fs.ts',
+    'src/subprocess.ts',
+    'src/workspace.ts',
+    'src/base/index.ts',
+    'src/sdk/index.ts',
+    'src/mcp-bridge/index.ts',
+    'src/exec-host-bridge/index.ts',
+  ], {
   libExternal: [
     '@deepseek-ai/dsh-host-webserver',
     '@deepseek-ai/dsh-settings',

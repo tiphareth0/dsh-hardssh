@@ -51,6 +51,8 @@ export interface ConnectionPoolOptions {
    * every wake-up would demand the password again.
    */
   onRetire?(alias: string, reason: RetireReason): void
+  /** Called after a fresh pooled connection becomes the active generation. */
+  onConnected?(alias: string): void
 }
 
 interface PendingConnect {
@@ -278,8 +280,9 @@ export class ConnectionPool implements SshConnectionService {
       throw new Error(`SSH connection '${alias}' was invalidated while connecting`)
     }
 
-    this.records.set(alias, record)
-    return record
+      this.records.set(alias, record)
+      this.options.onConnected?.(alias)
+      return record
   }
 
   private createLease(alias: string, record: PoolRecord, kind: LeaseKind): ClientLease {

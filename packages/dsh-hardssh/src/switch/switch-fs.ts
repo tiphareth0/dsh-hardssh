@@ -38,6 +38,7 @@ import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandb
 import type { Context } from '@deepseek-ai/cordis'
 import { translateAnchorPath } from './anchor-path.ts'
 import { isPathUnder } from '../base/anchor-path.ts'
+import { currentAmbientWorkspaceId } from '../runtime/call-context.ts'
 
 /** Key namespace: 'ssh:<recordId>:' (legacy) or 'wfs://<id>/' (current)
  *  for remote/workspace-bound targets. Both decode; new keys emit wfs://. */
@@ -93,6 +94,8 @@ export interface SwitchFsDeps {
    *  declared local root), so routing a sibling anchor to local would
    *  silently run a remote-workspace file operation on this machine. */
   worldForAnchorPath?(path: string): WorkspaceWorld | undefined
+  /** Resolve an ambient AsyncLocalStorage workspace id to its world. */
+  worldForWorkspace?(workspaceId: string): WorkspaceWorld | undefined
 }
 
 /** Membership test for a REMOTE world. Default: EVERYTHING routes remote —
@@ -243,6 +246,17 @@ export class SwitchFileSystem extends FileSystem {
     if (pathWorld.namespace !== '' && pathWorld.anchorPath !== undefined && pathWorld.remoteRoot !== undefined) {
       return pathWorld
     }
+    // Ambient binding: an unqualified POSIX remote path inside a bound tool
+    // execution (no cwd passed) routes to the ambient workspace, never local.
+    if (cwd === undefined && path.startsWith('/') && !/^[a-zA-Z]:/.test(path)
+      && belongsToRemoteWorld(path, this.deps)) {
+      const ambientId = currentAmbientWorkspaceId()
+      const ambient = ambientId === undefined ? undefined : this.deps.worldForWorkspace?.(ambientId)
+      if (ambient !== undefined && ambient.namespace !== '') {
+        this.assertNotDenied(path, ambient.namespace)
+        return ambient
+      }
+    }
     const chosen = this.deps.worldFor(cwd)
     this.assertNotDenied(path, chosen.namespace)
     return chosen
@@ -300,6 +314,27 @@ export class SwitchFileSystem extends FileSystem {
     if (cwd === undefined || world.anchorPath === undefined || world.remoteRoot === undefined) return opts
     const translated = translateAnchorPath(world.anchorPath, world.remoteRoot, cwd)
     return translated === cwd ? opts : { ...opts, cwd: translated }
+  }
+
+  /**
+   * Translate a caller's sandbox policy into the remote world's coordinates.
+   * Local anchors in workspaceRoot/additionalWritableRoots become remote roots;
+   * the remote backend then enforces the policy on the actual server paths.
+   */
+  private remoteSandboxPolicy(
+    world: WorkspaceWorld,
+    policy: SandboxExecutionPolicy | undefined,
+  ): SandboxExecutionPolicy | undefined {
+    if (policy === undefined) return undefined
+    if (world.anchorPath === undefined || world.remoteRoot === undefined) return policy
+    const mapRoot = (root: string): string => translateAnchorPath(world.anchorPath!, world.remoteRoot!, root)
+    return {
+      ...policy,
+      workspaceRoot: mapRoot(policy.workspaceRoot),
+      ...(policy.additionalWritableRoots === undefined
+        ? {}
+        : { additionalWritableRoots: policy.additionalWritableRoots.map(mapRoot) }),
+    }
   }
 
   override processPath(target: FsTarget): string {
@@ -433,11 +468,9 @@ export class SwitchFileSystem extends FileSystem {
   ): Promise<FsWriteOutcome> {
     const decoded = this.decode(String(target.targetKey))
     if (decoded === undefined) throw new Error('fs-ssh: cannot route target')
-    // A per-call escalation policy is a LOCAL sandbox concept: the remote
-    // backend takes no policy parameter (its writes are bounded by the
-    // workspace root, not by the client sandbox). Drop it explicitly for
-    // remote worlds so the intent is documented rather than silently ignored.
-    const policy = decoded.world.namespace === '' ? sandboxPolicy : undefined
+    const policy = decoded.world.namespace === ''
+      ? sandboxPolicy
+      : this.remoteSandboxPolicy(decoded.world, sandboxPolicy)
     return decoded.world.backend.writeText({ targetKey: decoded.rawKey as FsTarget['targetKey'], displayPath: target.displayPath }, content, expected, signal, policy)
   }
 
@@ -451,14 +484,15 @@ export class SwitchFileSystem extends FileSystem {
   ): Promise<FsWriteBytesOutcome> {
     const decoded = this.decode(String(target.targetKey))
     if (decoded === undefined) throw new FsError('fs-ssh: cannot route target', 'FS_IO_ERROR')
-    // The policy is forwarded to both worlds: the local sandbox enforces it, and
-    // the remote backend ignores it (it is bounded by the workspace root).
+    const policy = decoded.world.namespace === ''
+      ? sandboxPolicy
+      : this.remoteSandboxPolicy(decoded.world, sandboxPolicy)
     return decoded.world.backend.writeBytes(
       { targetKey: decoded.rawKey as FsTarget['targetKey'], displayPath: target.displayPath },
       data,
       expected,
       signal,
-      sandboxPolicy,
+      policy,
     )
   }
 
@@ -472,12 +506,15 @@ export class SwitchFileSystem extends FileSystem {
   ): Promise<FsEditOutcome> {
     const decoded = this.decode(String(target.targetKey))
     if (decoded === undefined) throw new FsError('fs-ssh: cannot route target', 'FS_IO_ERROR')
+    const policy = decoded.world.namespace === ''
+      ? sandboxPolicy
+      : this.remoteSandboxPolicy(decoded.world, sandboxPolicy)
     return decoded.world.backend.patchText(
       { targetKey: decoded.rawKey as FsTarget['targetKey'], displayPath: target.displayPath },
       hunks,
       expected,
       signal,
-      sandboxPolicy,
+      policy,
     )
   }
 
@@ -490,11 +527,14 @@ export class SwitchFileSystem extends FileSystem {
   ): Promise<FsDeleteOutcome> {
     const decoded = this.decode(String(target.targetKey))
     if (decoded === undefined) throw new FsError('fs-ssh: cannot route target', 'FS_IO_ERROR')
+    const policy = decoded.world.namespace === ''
+      ? sandboxPolicy
+      : this.remoteSandboxPolicy(decoded.world, sandboxPolicy)
     return decoded.world.backend.deleteFile(
       { targetKey: decoded.rawKey as FsTarget['targetKey'], displayPath: target.displayPath },
       expected,
       signal,
-      sandboxPolicy,
+      policy,
     )
   }
 
@@ -516,12 +556,15 @@ export class SwitchFileSystem extends FileSystem {
     if (from.world.namespace !== to.world.namespace) {
       throw new FsError('cannot move across different filesystem worlds', 'FS_IO_ERROR')
     }
+    const policy = from.world.namespace === ''
+      ? sandboxPolicy
+      : this.remoteSandboxPolicy(from.world, sandboxPolicy)
     return from.world.backend.moveFile(
       { targetKey: from.rawKey as FsTarget['targetKey'], displayPath: source.displayPath },
       { targetKey: to.rawKey as FsTarget['targetKey'], displayPath: destination.displayPath },
       options,
       signal,
-      sandboxPolicy,
+      policy,
     )
   }
 
@@ -547,8 +590,9 @@ export class SwitchFileSystem extends FileSystem {
   ): Promise<FsEditOutcome> {
     const decoded = this.decode(String(target.targetKey))
     if (decoded === undefined) throw new Error('fs-ssh: cannot route target')
-    // Same local-only semantics as writeText above.
-    const policy = decoded.world.namespace === '' ? sandboxPolicy : undefined
+    const policy = decoded.world.namespace === ''
+      ? sandboxPolicy
+      : this.remoteSandboxPolicy(decoded.world, sandboxPolicy)
     return decoded.world.backend.editText({ targetKey: decoded.rawKey as FsTarget['targetKey'], displayPath: target.displayPath }, edit, expected, signal, policy)
   }
 }

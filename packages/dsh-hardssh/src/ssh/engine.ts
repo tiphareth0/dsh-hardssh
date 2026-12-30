@@ -36,8 +36,9 @@ import { SftpService } from './sftp/service.ts'
 import { RemoteCapabilityService, type RemoteCapabilities } from './capabilities/service.ts'
 import { TerminalService } from './terminal/service.ts'
 import { TunnelService } from './tunnel/service.ts'
-import type { SshHostSummary, TransferProgress, TunnelInfo } from './protocol.ts'
+import type { SshHostEntry, SshHostSummary, TransferProgress, TunnelInfo } from './protocol.ts'
 import type { HostStoreView } from '../core.ts'
+import { invalidateRemoteEnvironment, readScrubbedRemoteEnvironment } from '../remote/environment.ts'
 
 /**
  * How long a timed-out channel gets to acknowledge its close before it counts
@@ -253,6 +254,17 @@ export class SshEngine {
     return this.manager.find(alias)
   }
 
+  /** Full host entry (host-side integrations such as the remote env cache). */
+  findEntry(alias: string): SshHostEntry | undefined {
+    return this.manager.findEntry(alias)
+  }
+
+  /** Explicit remote-environment refresh for one host (clears the cache first). */
+  async refreshRemoteEnvironment(alias: string): Promise<ReadonlyMap<string, string>> {
+    invalidateRemoteEnvironment(this, alias)
+    return await readScrubbedRemoteEnvironment(this, alias)
+  }
+
   /**
    * Shared connection/lease service.
    *
@@ -268,6 +280,11 @@ export class SshEngine {
    *  indicators — the GUI badge colors bound workspaces by it). */
   connectedAliases(): string[] {
     return this.manager.connectedAliases()
+  }
+
+  /** Subscribe to connection lifecycle events for all host aliases. */
+  onConnectionState(listener: (alias: string, state: 'connected' | 'reconnecting' | 'degraded' | 'disconnected') => void): () => void {
+    return this.manager.onConnectionState(listener)
   }
 
   /** Retire the pooled connection for one alias (optionally its dependents). */

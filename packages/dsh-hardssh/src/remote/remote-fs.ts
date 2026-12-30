@@ -35,6 +35,7 @@ import type { PatchHunk } from '@deepseek-ai/dsh-fs-patch'
 import type { SandboxExecutionPolicy } from '@deepseek-ai/dsh-sandbox'
 import type { WorkspaceState } from '../protocol.ts'
 import { quoteShellArg } from './environment.ts'
+import { SftpMetadataCache } from '../ssh/sftp/cache.ts'
 
 const BINARY_SAMPLE_BYTES = 8192
 /** Hard cap on a whole-file `readText` (default reads are bounded so no
@@ -44,8 +45,9 @@ const FULL_READ_MAX_BYTES = 32 * 1024 * 1024
  *  backend's `diffBasisMaxBytes` (an over-limit file skips the diff basis and
  *  falls back to a whole-file diff instead of failing the write). */
 const DIFF_BASIS_MAX_BYTES = 10 * 1024 * 1024
-/** Polling watcher: first check after 2s, idle checks step back to 5s. */
-const WATCH_INITIAL_MS = 2_000
+/** Adaptive polling watcher: 1.5s initial, 1s active, backoff to 5s idle. */
+const WATCH_INITIAL_MS = 1_500
+const WATCH_ACTIVE_MS = 1_000
 const WATCH_IDLE_MS = 5_000
 /** Upper bound on concurrent per-target watchers for one SSH backend. */
 const MAX_WATCHERS = 32
@@ -114,6 +116,23 @@ function mapError(error: unknown, operation: string, displayPath: string, signal
   return new FsError(`cannot ${operation} "${displayPath}": ${message}`, 'FS_IO_ERROR', { cause: error })
 }
 
+/** True for transport-loss errors where a non-idempotent write has unknown outcome. */
+function isDisconnectOutcome(error: unknown): boolean {
+  const code = String((error as { code?: unknown } | undefined)?.code ?? '')
+  const message = error instanceof Error ? error.message : String(error)
+  return /not connected|connection (?:lost|closed|reset)|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|socket hang up|channel closed/i.test(`${code} ${message}`)
+}
+
+function disconnectedOutcome(error: unknown, operation: string, displayPath: string): FsError {
+  const wrapped = new FsError(
+    `cannot ${operation} "${displayPath}": remote connection lost after the operation may have been sent; outcome unknown`,
+    'FS_IO_ERROR',
+    { cause: error },
+  )
+  Object.defineProperty(wrapped, 'code', { value: 'REMOTE_DISCONNECTED_OUTCOME_UNKNOWN', enumerable: true, configurable: true })
+  return wrapped
+}
+
 function literalEdit(content: string, request: FsEditRequest, displayPath: string): string {
   const oldString = normalizeLineEndings(request.oldString)
   const newString = normalizeLineEndings(request.newString)
@@ -151,6 +170,8 @@ function isNotFound(error: unknown): boolean {
 export class SshFileSystem extends FileSystem {
   private readonly locks = new Map<string, Promise<unknown>>()
   private readonly watchers = new Set<() => void>()
+  /** Short-TTL read metadata cache (1.5s, max 2000 entries); writes invalidate. */
+  private readonly metadataCache = new SftpMetadataCache()
   /** When set, every resolved target must stay under this root (the SSH
    *  workspace's `location.root`). Absent for the legacy/global SSH seam,
    *  which intentionally addresses the whole host. */
@@ -189,6 +210,36 @@ export class SshFileSystem extends FileSystem {
       throw new FsError(`workspace.ssh-outside-root: '${path}' is outside '${this.confineRoot}'`, code)
     }
     return path
+  }
+
+  private invalidateMetadata(...paths: string[]): void {
+    const alias = this.getState().alias
+    if (alias === undefined) return
+    for (const path of paths) this.metadataCache.invalidatePath(alias, path)
+  }
+
+  /**
+   * Enforce a caller's SandboxExecutionPolicy on the canonical REMOTE path.
+   * Pure SSH2 has no OS-level sandbox, so file-level writes are enforced here
+   * explicitly instead of silently dropping the policy.
+   */
+  private enforceSandboxPolicy(path: string, policy: SandboxExecutionPolicy | undefined): void {
+    if (policy === undefined || policy.mode === 'danger-full-access') return
+    if (policy.mode === 'read-only') {
+      throw new FsError(`cannot mutate "${path}": denied under read-only mode`, 'FS_SANDBOX_DENIED')
+    }
+    if (policy.mode === 'workspace-write') {
+      const candidate = posix.resolve(path)
+      const roots = [policy.workspaceRoot, ...(policy.additionalWritableRoots ?? [])].filter(root => root !== '')
+      const allowed = roots.some((root) => {
+        const normalized = posix.resolve(root)
+        return candidate === normalized
+          || (normalized === '/' ? candidate.startsWith('/') : candidate.startsWith(`${normalized}/`))
+      })
+      if (!allowed) {
+        throw new FsError(`cannot mutate "${path}": outside writable roots`, 'FS_SANDBOX_DENIED')
+      }
+    }
   }
 
   /** The active remote execution world (throws when not in remote mode). */
@@ -273,15 +324,19 @@ export class SshFileSystem extends FileSystem {
     const { alias } = this.current()
     try {
       this.confine(displayPath)
+      const cached = this.metadataCache.get<FsPathInfo>(alias, 'lstat', displayPath)
+      if (cached !== undefined) return cached
       const info = await this.engine.lstat(alias, displayPath, signal)
       assertNotAborted(signal, 'lstat')
       if (info === undefined) return undefined
       const type = info.type === 'symlink' ? 'symlink' as const : info.type === 'directory' ? 'directory' as const : info.type === 'file' ? 'file' as const : 'other' as const
-      return {
+      const result: FsPathInfo = {
         version: entryVersion(this.asStats({ type: info.type, size: info.size, mtimeMs: info.mtimeMs, mode: info.mode }), displayPath),
         type,
         ...(type === 'file' ? { size: info.size } : {}),
       }
+      this.metadataCache.set(alias, 'lstat', displayPath, result)
+      return result
     } catch (error: unknown) {
       if (isNotFound(error)) return undefined
       throw mapError(error, 'lstat', displayPath, signal)
@@ -409,6 +464,9 @@ export class SshFileSystem extends FileSystem {
     if (info.type !== 'directory') throw new FsError(`cannot list "${target.displayPath}": not a directory`, 'FS_NOT_DIRECTORY')
     const { alias } = this.current()
     try {
+      const listKey = String(safeTarget.targetKey)
+      const cached = this.metadataCache.get<FsDirEntry[]>(alias, 'list', listKey)
+      if (cached !== undefined) return cached
       const listed = await this.engine.ls(alias, String(safeTarget.targetKey), signal)
       assertNotAborted(signal, 'list')
       const displayPaths = listed.map(entry => posix.join(target.displayPath, entry.name))
@@ -462,7 +520,9 @@ export class SshFileSystem extends FileSystem {
           ...(entry.type === 'file' ? { size: entry.size } : {}),
         })
       }
-      return entries.sort((left, right) => left.name.localeCompare(right.name))
+      const sorted = entries.sort((left, right) => left.name.localeCompare(right.name))
+      this.metadataCache.set(alias, 'list', listKey, sorted)
+      return sorted
     } catch (error: unknown) {
       throw mapError(error, 'list', target.displayPath, signal)
     }
@@ -473,10 +533,11 @@ export class SshFileSystem extends FileSystem {
     content: string,
     expected?: FsWriteIntent,
     signal?: AbortSignal,
-    _sandboxPolicy?: SandboxExecutionPolicy,
+    sandboxPolicy?: SandboxExecutionPolicy,
   ): Promise<FsWriteOutcome> {
     target = await this.canonicalTarget(target, signal)
     const targetPath = this.processPath(target)
+    this.enforceSandboxPolicy(String(target.targetKey), sandboxPolicy)
     return this.withLock(targetPath, () => this.writeTextLocked(target, content, expected, signal))
   }
 
@@ -507,10 +568,11 @@ export class SshFileSystem extends FileSystem {
     edit: FsEditRequest,
     expected?: { version: ReturnType<typeof FsVersion> },
     signal?: AbortSignal,
-    _sandboxPolicy?: SandboxExecutionPolicy,
+    sandboxPolicy?: SandboxExecutionPolicy,
   ): Promise<FsEditOutcome> {
     target = await this.canonicalTarget(target, signal)
     const targetPath = this.processPath(target)
+    this.enforceSandboxPolicy(String(target.targetKey), sandboxPolicy)
     return this.withLock(targetPath, async () => {
       const existing = await this.probe(String(target.targetKey), target.displayPath, signal)
       if (existing === undefined) {
@@ -537,10 +599,11 @@ export class SshFileSystem extends FileSystem {
     data: Uint8Array,
     expected?: FsWriteIntent,
     signal?: AbortSignal,
-    _sandboxPolicy?: SandboxExecutionPolicy,
+    sandboxPolicy?: SandboxExecutionPolicy,
   ): Promise<FsWriteBytesOutcome> {
     const safe = await this.canonicalTarget(target, signal)
     const targetPath = this.processPath(safe)
+    this.enforceSandboxPolicy(String(safe.targetKey), sandboxPolicy)
     return this.withLock(targetPath, async () => {
       const existing = await this.probe(String(safe.targetKey), safe.displayPath, signal)
       if (existing !== undefined && !existing.isFile()) {
@@ -558,10 +621,11 @@ export class SshFileSystem extends FileSystem {
     hunks: readonly PatchHunk[],
     expected?: { version: ReturnType<typeof FsVersion> },
     signal?: AbortSignal,
-    _sandboxPolicy?: SandboxExecutionPolicy,
+    sandboxPolicy?: SandboxExecutionPolicy,
   ): Promise<FsEditOutcome> {
     const safe = await this.canonicalTarget(target, signal)
     const targetPath = this.processPath(safe)
+    this.enforceSandboxPolicy(String(safe.targetKey), sandboxPolicy)
     return this.withLock(targetPath, async () => {
       const existing = await this.probe(String(safe.targetKey), safe.displayPath, signal)
       if (existing === undefined) {
@@ -594,10 +658,11 @@ export class SshFileSystem extends FileSystem {
     target: FsTarget,
     expected?: { version: ReturnType<typeof FsVersion> },
     signal?: AbortSignal,
-    _sandboxPolicy?: SandboxExecutionPolicy,
+    sandboxPolicy?: SandboxExecutionPolicy,
   ): Promise<FsDeleteOutcome> {
     const safe = await this.canonicalTarget(target, signal)
     const targetPath = this.processPath(safe)
+    this.enforceSandboxPolicy(String(safe.targetKey), sandboxPolicy)
     return this.withLock(targetPath, async () => {
       const existing = await this.probe(targetPath, safe.displayPath, signal)
       if (existing === undefined) {
@@ -612,6 +677,7 @@ export class SshFileSystem extends FileSystem {
       const before = existing.size <= DIFF_BASIS_MAX_BYTES ? await this.readForDiff(safe, signal) : null
       const { alias } = this.current()
       await this.engine.rm(alias, targetPath, false, signal)
+      this.invalidateMetadata(targetPath)
       return { before }
     })
   }
@@ -626,12 +692,14 @@ export class SshFileSystem extends FileSystem {
       expectedDestination?: FsWriteIntent
     },
     signal?: AbortSignal,
-    _sandboxPolicy?: SandboxExecutionPolicy,
+    sandboxPolicy?: SandboxExecutionPolicy,
   ): Promise<FsMoveOutcome> {
     const src = await this.canonicalTarget(source, signal)
     const dst = await this.canonicalTarget(destination, signal)
     const srcPath = this.processPath(src)
     const dstPath = this.processPath(dst)
+    this.enforceSandboxPolicy(String(src.targetKey), sandboxPolicy)
+    this.enforceSandboxPolicy(String(dst.targetKey), sandboxPolicy)
     if (srcPath === dstPath) {
       throw new FsError(`cannot move "${source.displayPath}" onto itself`, 'FS_SAME_TARGET')
     }
@@ -678,6 +746,7 @@ export class SshFileSystem extends FileSystem {
       const { alias } = this.current()
       try {
         await this.engine.rm(alias, srcPath, false, signal)
+        this.invalidateMetadata(srcPath)
       } catch (error: unknown) {
         const failure: FsMoveSourceFailure = {
           code: isNotFound(error) ? 'FS_NOT_FOUND' : 'FS_IO_ERROR',
@@ -701,6 +770,7 @@ export class SshFileSystem extends FileSystem {
     }
     const safe = await this.canonicalTarget(target, signal)
     const readSignature = async (): Promise<string> => {
+      this.invalidateMetadata(String(safe.targetKey))
       const info = await this.stat(safe, signal)
       if (info === undefined) return 'absent'
       if (info.type === 'directory') {
@@ -740,7 +810,7 @@ export class SshFileSystem extends FileSystem {
             if (closed) return
             if (next !== signature) {
               signature = next
-              interval = WATCH_INITIAL_MS
+              interval = WATCH_ACTIVE_MS
               changed()
             } else {
               interval = WATCH_IDLE_MS
@@ -797,8 +867,11 @@ export class SshFileSystem extends FileSystem {
    */
   private async canonicalPath(path: string, signal?: AbortSignal): Promise<string> {
     const { alias } = this.current()
+    const cached = this.metadataCache.get<string>(alias, 'realpath', path)
+    if (cached !== undefined) return cached
     const canonical = await this.engine.canonicalRemotePath(alias, path, { allowMissingLeaf: true, signal })
     signal?.throwIfAborted()
+    this.metadataCache.set(alias, 'realpath', path, canonical)
     return canonical
   }
 
@@ -806,9 +879,13 @@ export class SshFileSystem extends FileSystem {
     assertNotAborted(signal, 'stat')
     const { alias } = this.current()
     try {
+      const cached = this.metadataCache.get<RemoteStats>(alias, 'stat', path)
+      if (cached !== undefined) return cached
       const info = await this.engine.stat(alias, path, signal)
       assertNotAborted(signal, 'stat')
-      return this.asStats({ type: info.type, size: info.size, mtimeMs: info.mtimeMs, mode: info.mode })
+      const result = this.asStats({ type: info.type, size: info.size, mtimeMs: info.mtimeMs, mode: info.mode })
+      this.metadataCache.set(alias, 'stat', path, result)
+      return result
     } catch (error: unknown) {
       if (isNotFound(error)) return undefined
       throw mapError(error, 'stat', displayPath, signal)
@@ -919,6 +996,7 @@ export class SshFileSystem extends FileSystem {
       // rollback while the target already contains the new content.
       await this.removeStaging(stagingDirectory)
       stagingCreated = false
+      this.invalidateMetadata(targetPath)
       const committed = await this.probe(targetPath, target.displayPath)
       if (committed === undefined) throw new FsError(`cannot write "${target.displayPath}": commit produced no file`, 'FS_IO_ERROR')
       return entryVersion(committed, targetPath)
@@ -945,6 +1023,7 @@ export class SshFileSystem extends FileSystem {
         if (reconciled !== undefined) return entryVersion(reconciled, targetPath)
         throw new FsError(`cannot write "${target.displayPath}": publication could not be reconciled`, 'FS_IO_ERROR', { cause: error })
       }
+      if (isDisconnectOutcome(error)) throw disconnectedOutcome(error, 'write', target.displayPath)
       throw mapError(error, 'write', target.displayPath, signal)
     }
   }

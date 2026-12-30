@@ -27,7 +27,8 @@
   "main": "lib/index.js",
   "types": "lib/types/index.d.ts",
   "bin": {
-    "dsh-hardssh-export-legacy": "./scripts/export-legacy-workspaces.mjs"
+    "dsh-hardssh-export-legacy": "./scripts/export-legacy-workspaces.mjs",
+    "dsh-hardssh-mcp-bridge": "./scripts/mcp-bridge.mjs"
   },
   "exports": {
     ".": {
@@ -49,6 +50,14 @@
     "./base": {
       "types": "./lib/types/base/index.d.ts",
       "default": "./lib/base/index.js"
+    },
+    "./runtime": {
+      "types": "./lib/types/sdk/index.d.ts",
+      "default": "./lib/sdk/index.js"
+    },
+    "./mcp-bridge": {
+      "types": "./lib/types/mcp-bridge/index.d.ts",
+      "default": "./lib/mcp-bridge/index.js"
     },
     "./client": {
       "types": "./lib/types/client/index.d.ts",
@@ -161,16 +170,17 @@
     "@deepseek-ai/dsh-error": "0.4.0-rc.2",
     "@deepseek-ai/dsh-native-command": "0.4.0-rc.2"
   },
-  "files": [
-    "lib/*.js",
-    "lib/base/*.js",
-    "lib/types/**/*.d.ts",
-    "src",
-    "scripts/export-legacy-workspaces.mjs",
-    "cordis.patch.yml",
-    "README.md",
-    "SKILLS.md",
-    "lib/*.js.map"
+    "files": [
+      "lib/**/*.js",
+      "lib/base/*.js",
+      "lib/types/**/*.d.ts",
+      "src",
+      "scripts/export-legacy-workspaces.mjs",
+      "scripts/mcp-bridge.mjs",
+      "cordis.patch.yml",
+      "README.md",
+      "SKILLS.md",
+      "lib/**/*.js.map"
   ],
   "license": "BSD-3-Clause"
 }

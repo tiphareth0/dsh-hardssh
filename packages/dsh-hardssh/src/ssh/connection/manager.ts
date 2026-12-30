@@ -554,6 +554,7 @@ export class ConnectionManager {
   private readonly sensitiveOutputs = new Set<string>()
   /** Per-alias count of channels that never acknowledged close after a timeout. */
   private readonly leakedChannels = new Map<string, number>()
+  private readonly connectionStateListeners = new Set<(alias: string, state: 'connected' | 'reconnecting' | 'degraded' | 'disconnected') => void>()
 
   /**
    * @param store - the host config store.
@@ -580,8 +581,14 @@ export class ConnectionManager {
       connect: async (alias, signal) => {
         const entry = this.store.find(alias)
         if (entry === undefined) throw new Error(`alias '${alias}' not found — add it first`)
-        return await this.connectChain(entry, signal)
+        try {
+          return await this.connectChain(entry, signal)
+        } catch (error) {
+          this.emitConnectionState(alias, 'disconnected')
+          throw error
+        }
       },
+      onConnected: (alias) => { this.emitConnectionState(alias, 'connected') },
       onDispose: (client) => {
         this.access.onClientDisposed?.(
           client,
@@ -594,6 +601,7 @@ export class ConnectionManager {
       // demand the password again and fail the next run mid-message.
       onRetire: (alias, reason) => {
         if (reason === 'invalidate') this.forgetSessionPassword(alias)
+        this.emitConnectionState(alias, reason === 'closed' ? 'reconnecting' : 'disconnected')
       },
     })
   }
@@ -623,6 +631,18 @@ export class ConnectionManager {
    *  indicators — the GUI badge colors bound workspaces by it). */
   connectedAliases(): string[] {
     return this.connectionPool.liveAliases()
+  }
+
+  /** Subscribe to connection lifecycle state changes (`alias`, `state`). */
+  onConnectionState(listener: (alias: string, state: 'connected' | 'reconnecting' | 'degraded' | 'disconnected') => void): () => void {
+    this.connectionStateListeners.add(listener)
+    return () => { this.connectionStateListeners.delete(listener) }
+  }
+
+  private emitConnectionState(alias: string, state: 'connected' | 'reconnecting' | 'degraded' | 'disconnected'): void {
+    for (const listener of [...this.connectionStateListeners]) {
+      try { listener(alias, state) } catch { /* listener isolation */ }
+    }
   }
 
   /**
@@ -751,6 +771,10 @@ export class ConnectionManager {
   find(alias: string): SshHostSummary | undefined {
     const entry = this.store.find(alias)
     return entry === undefined ? undefined : this.store.summarize(entry)
+  }
+  /** Full host entry by alias (host-side only; includes env-init config). */
+  findEntry(alias: string): SshHostEntry | undefined {
+    return this.store.find(alias)
   }
   /**
    * Retire the pooled connection for one alias.

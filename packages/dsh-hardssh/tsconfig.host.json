@@ -24,7 +24,11 @@
     "types": ["node"]
   },
   "include": [
-    "src/base/**/*.ts",
+      "src/base/**/*.ts",
+      "src/shared/**/*.ts",
+      "src/sdk/**/*.ts",
+      "src/mcp-bridge/**/*.ts",
+      "src/exec-host-bridge/**/*.ts",
     "src/providers/**/*.ts",
     "src/runtime/**/*.ts",
     "src/index.ts",

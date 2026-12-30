@@ -50,6 +50,10 @@ import { KnownHostsStore } from './ssh/known-hosts.ts'
 import { withSshConfig } from './ssh/ssh-config.ts'
 import { Vault } from './ssh/vault.ts'
 import { mountWorkspaceCore, genericLedgerPath, type WorkspaceCore } from './runtime/workspace-core.ts'
+import { mountAmbientWorkspaceHooks } from './runtime/ambient-hooks.ts'
+import { mountWorkspaceRuntime } from './runtime/service.ts'
+import { mountExecHostBridge } from './exec-host-bridge/index.ts'
+import { startMcpBridgeServer } from './mcp-bridge/server.ts'
 import { mountHardsshHealth, watchHardsshOptionalServices } from './runtime/health.ts'
 import { inspectGenericLedger, migrateLegacySshLedger, recoverGenericLedger, type WorkspaceMigrationReport } from './runtime/workspace-migration.ts'
 import type { SshWorkspaceRecord } from './protocol.ts'
@@ -137,6 +141,8 @@ export interface Config {
    * SFTP subsystem open timed out after 15000ms and killed the whole run.
    */
   sftpOpenTimeoutMs: number
+  /** Official ctx.execHosts bridge mode (default 'auto'; 'off' disables Plane 1). */
+  execHostBridge: 'auto' | 'off'
 }
 
 export const Config: z<Config> = z.object({
@@ -152,6 +158,7 @@ export const Config: z<Config> = z.object({
   idleTimeoutMs: z.number().default(0),
   /** Budget for opening one SFTP subsystem channel (5s–2min). */
   sftpOpenTimeoutMs: z.number().default(30_000),
+  execHostBridge: z.union([z.const('auto'), z.const('off')]).default('auto'),
 })
 
 /**
@@ -598,6 +605,7 @@ export function apply(ctx: Context, config?: Config): void {
     vaultAutoUnlock: config?.vaultAutoUnlock === 'env' ? 'env' as const : 'off' as const,
     ...resolveConnectionTimeouts(config),
     idleTimeoutMs: resolveIdleTimeout(config),
+    execHostBridge: config?.execHostBridge === 'off' ? 'off' as const : 'auto' as const,
   }
 
   // Single provider ownership is established BEFORE store/engine/core
@@ -665,6 +673,19 @@ export function apply(ctx: Context, config?: Config): void {
   })
   // Preserve the established SSH anchor layout across the one-time import.
   const workspaces: WorkspaceStoreView = new GenericWorkspaceStore(genericCore, boot, anchorRoot())
+  ctx.effect(() => mountAmbientWorkspaceHooks(ctx, workspaces), 'dsh-hardssh: ambient workspace context')
+  mountWorkspaceRuntime(ctx, { core: genericCore, engine })
+
+  // Host-side MCP-over-SSH bridge endpoint: the CLI reuses this engine's
+  // connection pool and session credentials instead of re-prompting.
+  const mcpBridge = startMcpBridgeServer({ engine: engine as never }).catch((error: unknown) => {
+    console.warn('[dsh-hardssh] MCP bridge server failed to start:', error instanceof Error ? error.message : String(error))
+    return undefined
+  })
+  ctx.effect(() => async () => {
+    const server = await mcpBridge
+    await server?.close()
+  }, 'dsh-hardssh: mcp bridge')
 
   // SSH-specific integrations retain only the shared host store and engine.
   // dsh-workbench consumes `workspaceCore` directly; no sshWorkspaceCore or
@@ -719,6 +740,17 @@ export function apply(ctx: Context, config?: Config): void {
   watchSecretStorageDrift(ctx, resolved.secretStorage)
 
   if (!resolved.enabled) return
+
+  // Plane 1 bridge to the official ctx.execHosts ecosystem. Purely optional:
+  // absent execHosts or an unavailable remote Node keeps sessions on Plane 2.
+  const execHostBridge = mountExecHostBridge(ctx, {
+    engine,
+    hosts,
+    workspaces,
+    health,
+    logger: console,
+  }, { execHostBridge: resolved.execHostBridge })
+  ctx.effect(() => () => { execHostBridge.dispose() }, 'dsh-hardssh: exec-host bridge')
 
   // Host workspace registration hooks (make the anchor a real sidebar
   // workspace). The registry is optional — headless profiles lack it.

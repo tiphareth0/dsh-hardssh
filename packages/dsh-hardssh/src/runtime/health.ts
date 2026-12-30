@@ -34,8 +34,9 @@ export class HardsshHealthRegistry {
   private features: Record<HealthFeature, FeatureHealth> = {
     sshTools: initial('SSH tool surface has not mounted yet'),
     workspaceCore: initial('workspace core has not initialized yet'),
-    fsRouting: initial('filesystem routing facade has not mounted yet'),
-    subprocessRouting: initial('subprocess routing facade has not mounted yet'),
+      fsRouting: initial('filesystem routing facade has not mounted yet'),
+      subprocessRouting: initial('subprocess routing facade has not mounted yet'),
+      execHostBridge: initial('exec-host bridge is not active (Plane 2 only)'),
   }
   private optionalServices: ServiceProbe[] = []
   private updatedAt = new Date().toISOString()
@@ -63,7 +64,8 @@ export class HardsshHealthRegistry {
         sshTools: { ...this.features.sshTools, ...(this.features.sshTools.missing === undefined ? {} : { missing: [...this.features.sshTools.missing] }) },
         workspaceCore: { ...this.features.workspaceCore, ...(this.features.workspaceCore.missing === undefined ? {} : { missing: [...this.features.workspaceCore.missing] }) },
         fsRouting: { ...this.features.fsRouting, ...(this.features.fsRouting.missing === undefined ? {} : { missing: [...this.features.fsRouting.missing] }) },
-        subprocessRouting: { ...this.features.subprocessRouting, ...(this.features.subprocessRouting.missing === undefined ? {} : { missing: [...this.features.subprocessRouting.missing] }) },
+          subprocessRouting: { ...this.features.subprocessRouting, ...(this.features.subprocessRouting.missing === undefined ? {} : { missing: [...this.features.subprocessRouting.missing] }) },
+          execHostBridge: { ...this.features.execHostBridge, ...(this.features.execHostBridge.missing === undefined ? {} : { missing: [...this.features.execHostBridge.missing] }) },
       },
       optionalServices: this.optionalServices.map(probe => ({ ...probe, missingMethods: [...probe.missingMethods] })),
       updatedAt: this.updatedAt,
