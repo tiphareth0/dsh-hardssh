@@ -17,8 +17,11 @@ export function wrapCwd(cwd: string, command: string): string {
   return `cd -- ${quoteShellArg(cwd)} && ${command}`
 }
 
-/** How long a scrubbed environment stays fresh per alias. */
-const ENVIRONMENT_TTL_MS = 30_000
+/** How long a scrubbed environment stays fresh per alias (5 min; also cleared on invalidation). */
+const ENVIRONMENT_TTL_MS = 5 * 60_000
+
+/** Unique sentinel printed right before `env -0` so .bashrc MOTD/banners cannot corrupt the first key. */
+const ENV_START_MARKER = '__DSH_HARDSSH_ENV_START__'
 
 /** One cache entry: a settled value (until expiry) or an in-flight promise. */
 interface EnvironmentCacheEntry {
@@ -111,13 +114,13 @@ async function fetchScrubbedEnvironment(
     ? `${config.envInitScript}\n`
     : ''
   const shellCommand = (flags: '-lc' | '-lic'): string => {
-    const payload = `${script}env -0`
+    const payload = `${script}printf '%s\\0' ${quoteShellArg(ENV_START_MARKER)} && env -0`
     return `"${'${SHELL:-/bin/sh}'}" ${flags} ${quoteShellArg(payload)}`
   }
   const run = async (command: string, timeoutMs: number) => engine.exec(alias, command, timeoutMs)
   let result: Awaited<ReturnType<typeof run>>
   if (mode === 'none') {
-    result = await run(`${script}env -0`, 6_000)
+    result = await run(`${script}printf '%s\\0' ${quoteShellArg(ENV_START_MARKER)} && env -0`, 6_000)
   } else if (mode === 'interactive-login') {
     try {
       result = await run(shellCommand('-lic'), 8_000)
@@ -131,8 +134,11 @@ async function fetchScrubbedEnvironment(
   if (!result.success) {
     throw new Error(`subprocess-ssh: cannot read the remote environment: ${result.stderr.trim() || 'unknown error'}`)
   }
+  const marker = `${ENV_START_MARKER}\0`
+  const markerIdx = result.stdout.lastIndexOf(marker)
+  const payload = markerIdx >= 0 ? result.stdout.slice(markerIdx + marker.length) : result.stdout
   const environment = new Map<string, string>()
-  for (const record of result.stdout.split('\0')) {
+  for (const record of payload.split('\0')) {
     if (record === '') continue
     const separator = record.indexOf('=')
     if (separator <= 0) continue

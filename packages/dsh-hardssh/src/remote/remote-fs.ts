@@ -185,6 +185,17 @@ export class SshFileSystem extends FileSystem {
   ) {
     super(ctx)
     this.confineRoot = confineRoot === undefined ? undefined : posix.normalize(confineRoot)
+    if (typeof engine.onConnectionState === 'function') {
+      const unsubscribe = engine.onConnectionState((alias, state) => {
+        if (state === 'disconnected' || state === 'reconnecting') {
+          this.metadataCache.invalidateAlias(alias)
+        }
+      })
+      ctx.effect(() => () => {
+        unsubscribe()
+        this.metadataCache.clear()
+      }, 'dsh-hardssh: remote-fs metadata cache')
+    }
   }
 
   /** Root-confinement gate for the workspace capability: reject any canonical
@@ -676,7 +687,12 @@ export class SshFileSystem extends FileSystem {
       }
       const before = existing.size <= DIFF_BASIS_MAX_BYTES ? await this.readForDiff(safe, signal) : null
       const { alias } = this.current()
-      await this.engine.rm(alias, targetPath, false, signal)
+      try {
+        await this.engine.rm(alias, targetPath, false, signal)
+      } catch (error: unknown) {
+        if (isDisconnectOutcome(error)) throw disconnectedOutcome(error, 'delete', safe.displayPath)
+        throw mapError(error, 'delete', safe.displayPath, signal)
+      }
       this.invalidateMetadata(targetPath)
       return { before }
     })
@@ -748,6 +764,7 @@ export class SshFileSystem extends FileSystem {
         await this.engine.rm(alias, srcPath, false, signal)
         this.invalidateMetadata(srcPath)
       } catch (error: unknown) {
+        if (isDisconnectOutcome(error)) throw disconnectedOutcome(error, 'move', src.displayPath)
         const failure: FsMoveSourceFailure = {
           code: isNotFound(error) ? 'FS_NOT_FOUND' : 'FS_IO_ERROR',
           message: error instanceof Error ? error.message : String(error),

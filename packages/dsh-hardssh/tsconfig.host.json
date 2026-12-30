@@ -32,7 +32,6 @@
     "src/index.ts",
     "src/fs.ts",
     "src/subprocess.ts",
-    "src/workspace.ts",
     "src/core.ts",
     "src/protocol.ts",
     "src/utf8.ts",

@@ -146,20 +146,20 @@ describe('real dsh-exec-host-policy integration', () => {
     expect(routed[0]).toMatchObject({
       alias: 'dev',
       handle: 'hardssh-dev',
-      remoteRoot: '/srv/app',
+      remoteRoot: '/srv/app/sub',
       cwd: '/anchors/ws1/sub',
     })
     // The real policy stored the allowed list and selection.
     expect(policy.allowedHosts(payload.session as never)).toEqual([
-      { kind: 'exec-host', id: 'hardssh-dev', cwd: '/srv/app' },
+      { kind: 'exec-host', id: 'hardssh-dev', cwd: '/srv/app/sub' },
     ])
     expect(policy.currentHost(payload.session as never)).toEqual({
       kind: 'exec-host',
       id: 'hardssh-dev',
-      cwd: '/srv/app',
+      cwd: '/srv/app/sub',
     })
     expect(harness.setHostCalls).toHaveLength(1)
-    expect(harness.setHostCalls[0]!.target).toEqual({ id: 'hardssh-dev', cwd: '/srv/app' })
+    expect(harness.setHostCalls[0]!.target).toEqual({ id: 'hardssh-dev', cwd: '/srv/app/sub' })
     handle.dispose()
   })
 

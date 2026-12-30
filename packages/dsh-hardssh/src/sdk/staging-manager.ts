@@ -33,14 +33,21 @@ const DEFAULT_MAX_FILE_BYTES = 100 * 1024 * 1024
  */
 const activeStagedPaths = new Map<string, number>()
 
+function activeKey(localPath: string): string {
+  const full = resolve(localPath)
+  return process.platform === 'win32' ? full.toLowerCase() : full
+}
+
 function retainActivePath(localPath: string): void {
-  activeStagedPaths.set(localPath, (activeStagedPaths.get(localPath) ?? 0) + 1)
+  const key = activeKey(localPath)
+  activeStagedPaths.set(key, (activeStagedPaths.get(key) ?? 0) + 1)
 }
 
 function releaseActivePath(localPath: string): void {
-  const remaining = (activeStagedPaths.get(localPath) ?? 0) - 1
-  if (remaining > 0) activeStagedPaths.set(localPath, remaining)
-  else activeStagedPaths.delete(localPath)
+  const key = activeKey(localPath)
+  const remaining = (activeStagedPaths.get(key) ?? 0) - 1
+  if (remaining > 0) activeStagedPaths.set(key, remaining)
+  else activeStagedPaths.delete(key)
 }
 
 export type StagingDownload = (
@@ -129,7 +136,7 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
 export function safeStagingBasename(remotePath: string): string {
   const trimmed = remotePath.replace(/[\\/]+$/u, '')
   const raw = trimmed.slice(Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\')) + 1)
-  let safe = raw.replace(/[^A-Za-z0-9._-]/gu, '_').replace(/^\.+$/u, '')
+  let safe = raw.replace(/[^A-Za-z0-9._-]/gu, '_').replace(/^\.+$/u, '').replace(/[. ]+$/u, '')
   if (safe.length === 0) safe = 'file'
   if (safe.length > 128) {
     const dot = safe.lastIndexOf('.')
@@ -141,9 +148,10 @@ export function safeStagingBasename(remotePath: string): string {
 }
 
 function safeSegment(value: string, fallback: string): string {
-  let safe = value.replace(/[^A-Za-z0-9._-]/gu, '_').replace(/^\.+$/u, '')
+  let safe = value.replace(/[^A-Za-z0-9._-]/gu, '_').replace(/^\.+$/u, '').replace(/[. ]+$/u, '')
   if (safe.length === 0) safe = fallback
   if (safe.length > 128) safe = safe.slice(0, 128)
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/iu.test(safe)) safe = `_${safe}`
   return safe
 }
 
@@ -289,8 +297,12 @@ export class StagingManager {
       throw new FsError(`cannot stage "${remotePath}": ${info.size ?? 0} bytes exceeds the ${maxBytes}-byte limit`, 'FS_TOO_LARGE')
     }
 
-    const hashDir = join(this.workspaceDir, stagingHash(remotePath))
-    const localPath = join(hashDir, safeStagingBasename(remotePath))
+    const canonicalRemote = typeof this.target.fs.processPath === 'function'
+      ? this.target.fs.processPath(resolved)
+      : remotePath
+
+    const hashDir = join(this.workspaceDir, stagingHash(canonicalRemote))
+    const localPath = join(hashDir, safeStagingBasename(canonicalRemote))
     try {
       await localFs.mkdir(hashDir, { recursive: true, mode: 0o700 })
       await localFs.chmod(this.workspaceDir, 0o700)
@@ -301,7 +313,7 @@ export class StagingManager {
 
     let entry = this.entries.get(localPath)
     if (entry === undefined) {
-      entry = { localPath, remotePath, bytes: info.size ?? 0, active: 1, lastUsed: this.now() }
+      entry = { localPath, remotePath: canonicalRemote, bytes: info.size ?? 0, active: 1, lastUsed: this.now() }
       this.entries.set(localPath, entry)
     } else {
       entry.active += 1
@@ -310,7 +322,7 @@ export class StagingManager {
 
     try {
       throwIfAborted(opts.signal)
-      await this.download(remotePath, localPath, { signal: opts.signal })
+      await this.download(canonicalRemote, localPath, { signal: opts.signal })
       const localInfo = await localFs.stat(localPath)
       if (!localInfo.isFile()) {
         throw new FsError(`cannot stage "${remotePath}": download did not produce a local file`, 'FS_IO_ERROR')
@@ -351,7 +363,7 @@ export class StagingManager {
 
         let remoteTarget: FsTarget
         try {
-          remoteTarget = await manager.target.fs.resolve(remotePath, { cwd: manager.target.root, signal: syncOpts.signal })
+          remoteTarget = await manager.target.fs.resolve(canonicalRemote, { cwd: manager.target.root, signal: syncOpts.signal })
         } catch (error: unknown) {
           throw asFsError(error, `cannot sync "${remotePath}" back`)
         }
@@ -376,13 +388,13 @@ export class StagingManager {
           throw new FsError(`cannot sync "${remotePath}" back: no upload implementation is available`, 'FS_IO_ERROR')
         }
         try {
-          await manager.upload(localPath, remotePath, { signal: syncOpts.signal })
+          await manager.upload(localPath, canonicalRemote, { signal: syncOpts.signal })
         } catch (error: unknown) {
           throw asFsError(error, `cannot sync "${remotePath}" back`)
         }
 
         try {
-          const refreshed = await manager.target.fs.resolve(remotePath, { cwd: manager.target.root, signal: syncOpts.signal })
+          const refreshed = await manager.target.fs.resolve(canonicalRemote, { cwd: manager.target.root, signal: syncOpts.signal })
           const updated = await manager.target.fs.stat(refreshed, syncOpts.signal)
           if (updated === undefined) {
             throw new FsError(`cannot verify "${remotePath}" after syncBack: file not found`, 'FS_IO_ERROR')
@@ -405,7 +417,7 @@ export class StagingManager {
 
     const handle: StagedFileHandle = {
       localPath,
-      remotePath,
+      remotePath: canonicalRemote,
       get version() { return currentVersion },
       syncBack,
       dispose,
@@ -429,10 +441,10 @@ export class StagingManager {
     if (total <= this.maxTotalBytes) return
     const active = new Set(activeStagedPaths.keys())
     for (const entry of this.entries.values()) {
-      if (entry.active > 0) active.add(resolve(entry.localPath))
+      if (entry.active > 0) active.add(activeKey(entry.localPath))
     }
     const candidates = files
-      .filter(file => !active.has(resolve(file.path)))
+      .filter(file => !active.has(activeKey(file.path)))
       .sort((left, right) => left.mtimeMs - right.mtimeMs || left.path.localeCompare(right.path))
     for (const file of candidates) {
       if (total <= this.maxTotalBytes) break

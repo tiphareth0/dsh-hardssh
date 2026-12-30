@@ -290,8 +290,9 @@ export class SshEngine {
   /** Retire the pooled connection for one alias (optionally its dependents). */
   invalidate(alias: string, options: SshInvalidateOptions = {}): void {
     this.manager.invalidate(alias, options)
-    // The host config may have changed; the capability report describes a host.
+    // The host config may have changed; both capabilities and login env describe a host.
     this.capabilityService.forget(alias)
+    invalidateRemoteEnvironment(this, alias)
   }
 
   /**

@@ -36,7 +36,6 @@ export interface ApiErrorBody {
 export const WORKSPACE_API_BASE = '/api/dsh-hardssh' as const
 
 export const WORKSPACE_API = {
-  state: WORKSPACE_API_BASE + '/state',
   sshWorkspaces: WORKSPACE_API_BASE + '/ws',
   sshWorkspaceDir: WORKSPACE_API_BASE + '/ws/dir',
 } as const

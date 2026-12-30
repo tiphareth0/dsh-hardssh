@@ -14,9 +14,7 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { WorkspaceLedger } from '../src/runtime/workspace-ledger.ts'
-import { WorkspaceProviderRegistry } from '../src/runtime/workspace-registry.ts'
-import { DefaultWorkspaceCore } from '../src/runtime/workspace-core.ts'
-import { createSshWorkspaceProvider } from '../src/runtime/ssh-workspace-provider.ts'
+import { WorkspaceWorldPool } from '../src/runtime/world-pool.ts'
 import { GenericWorkspaceStore } from '../src/runtime/workspace-projection.ts'
 import { bootstrapGenericWorkspaceCore } from '../src/index.ts'
 import { makeRoutes as makeWorkspaceRoutes } from '../src/routes.ts'
@@ -78,12 +76,11 @@ beforeAll(async () => {
   mkdirSync(anchorBase, { recursive: true })
   writeFileSync(legacyPath, '[]', 'utf8')
   const ctx = new Context()
-  const providers = new WorkspaceProviderRegistry()
-  providers.register(createSshWorkspaceProvider(asSshEngine(new FakeEngine()), ctx))
-  const core = new DefaultWorkspaceCore(new WorkspaceLedger(genericPath, join(dir, 'anchors')), providers)
-  const boot = bootstrapGenericWorkspaceCore(core, { legacyPath, genericPath })
+  const ledger = new WorkspaceLedger(genericPath, join(dir, 'anchors'))
+  const pool = new WorkspaceWorldPool(ctx, ledger, asSshEngine(new FakeEngine()))
+  const boot = bootstrapGenericWorkspaceCore(pool, { legacyPath, genericPath })
   void boot.catch(() => { /* surfaced through the store gate */ })
-  store = new GenericWorkspaceStore(core, boot, anchorBase)
+  store = new GenericWorkspaceStore(ledger, boot, anchorBase)
 
   const workspaceRoutes = makeWorkspaceRoutes({
     hosts,
@@ -179,12 +176,11 @@ async function freshGenericStore(): Promise<GenericWorkspaceStore> {
   mkdirSync(anchorBase, { recursive: true })
   writeFileSync(legacyPath, '[]', 'utf8')
   const ctx = new Context()
-  const providers = new WorkspaceProviderRegistry()
-  providers.register(createSshWorkspaceProvider(asSshEngine(new FakeEngine()), ctx))
-  const core = new DefaultWorkspaceCore(new WorkspaceLedger(genericPath, join(root, 'anchors')), providers)
-  const boot = bootstrapGenericWorkspaceCore(core, { legacyPath, genericPath })
+  const ledger = new WorkspaceLedger(genericPath, join(root, 'anchors'))
+  const pool = new WorkspaceWorldPool(ctx, ledger, asSshEngine(new FakeEngine()))
+  const boot = bootstrapGenericWorkspaceCore(pool, { legacyPath, genericPath })
   await boot
-  return new GenericWorkspaceStore(core, boot, anchorBase)
+  return new GenericWorkspaceStore(ledger, boot, anchorBase)
 }
 
 /** The workspace routes on their own ephemeral server, with failure knobs. */

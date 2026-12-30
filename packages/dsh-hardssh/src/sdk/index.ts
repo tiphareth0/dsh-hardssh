@@ -58,10 +58,10 @@ export type {
   McpTransportLike,
   SshStdioTransportOptions,
 } from '../mcp-bridge/transport.ts'
+export { exposeRemoteHttpMcp } from '../mcp-bridge/http.ts'
+export type {
+  ExposedHttpMcpHandle,
+  RemoteHttpMcpOptions,
+} from '../mcp-bridge/http.ts'
 
 export type * from '../runtime/types.ts'
-export {
-  WorkspaceRuntimeServiceImpl,
-  mountWorkspaceRuntime,
-} from '../runtime/service.ts'
-export type { WorkspaceRuntimeServiceDeps } from '../runtime/service.ts'

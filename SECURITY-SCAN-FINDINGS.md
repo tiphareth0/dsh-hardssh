@@ -26,16 +26,16 @@ Verify the load-bearing claims yourself:
 ```sh
 # 1. credential handling: every private-key/config read is in the SSH auth or read-only config path
 git grep -nE "readFileSync|id_rsa|id_ed25519|id_ecdsa|\.pem|BEGIN .*PRIVATE KEY|keyNeedsPassphrase" -- packages/dsh-hardssh/src/ssh
-#    → key reads: connection/manager.ts (authentication) and ssh-config.ts (~/.ssh/config, read-only);
+#    → key reads: connection/auth.ts (authentication) and ssh-config.ts (~/.ssh/config, read-only);
 #      no code writes a private key or ~/.ssh/config
 
 # 2. every HTTP call goes to the plugin's own relative /api/... route
 git grep -nE "API_BASE\s*=|api/dsh" -- packages/dsh-hardssh/src | head
 #    → the base constants are relative paths; every fetch() below uses them
 
-# 3. exactly one source file touches node:child_process
-git grep -ln "node:child_process" -- packages/dsh-hardssh/src
-#    → packages/dsh-hardssh/src/providers/local/provider.ts
+# 3. zero imports of node:child_process in src/ (only JSDoc comments in the SDK adapter)
+git grep -n "node:child_process" -- packages/dsh-hardssh/src
+#    → packages/dsh-hardssh/src/sdk/child-process-adapter.ts (JSDoc comments only)
 
 # 4. the only absolute URLs in src are a vendored-CSS license header, one upstream-attribution
 #    comment, and the loopback URL built from the request's own Host header — no endpoint
@@ -44,42 +44,34 @@ git grep -nE "https?://" -- packages/dsh-hardssh/src
 
 ## A. "Shell command execution (exec / execSync)"
 
-Seven sites carry the method name `exec`. Six are not local shell execution at all.
+Four sites carry the method name `exec`. None are local shell execution.
 
 | # | Location | What it actually is |
 |---|---|---|
-| A1 | `src/base/capability.ts:53` | **Interface declaration** — `WorkspaceProcessRuntime.exec(...)`. No body, no shell, no `child_process`. It is the capability type the workspace providers implement. |
-| A2 | `src/ssh/capabilities/service.ts:174` | **Interface declaration** — `RemoteCapabilityDeps.exec(...)`, injected into the remote capability probe. The implementation is A3. |
-| A3 | `src/ssh/engine.ts:298-300` | **Remote execution over the pooled SSH connection** (ssh2 channel): run one command on a host the user configured. Wrapped in a server-side budget (`wrapCommandWithServerBudget`) so a client timeout cannot leave an orphan process on the server. |
-| A4 | `src/ssh/engine.ts:194` | The **binding** that feeds A3 into the capability probe: `exec: (alias, command, options) => this.exec(...)`. Not a second implementation. |
-| A5 | `src/providers/ssh/provider.ts:94` | The SSH provider's `process()` capability factory — returns DSH's `SshSubprocessRuntime` (structured argv/env/stdio + terminal protocol). No local process is started. |
-| A6 | `src/client/ssh/api.ts:135` | **Browser-side wrapper**: `fetch(SSH_API.exec, { method: 'POST', … })` → posts to this plugin's own `/api/dsh-ssh/exec`. Runs nothing locally; the server route is loopback + same-origin gated. |
-| A7 | `src/providers/local/provider.ts:305` | The **local workspace-process fallback** for base-only consumers: `child_process.exec(command, { cwd })`. `cwd` is resolved and checked by `assertInsideRoot` **before** the call. |
+| A1 | `src/ssh/capabilities/service.ts` | **Interface declaration** — `RemoteCapabilityDeps.exec(...)`, injected into the remote capability probe. The implementation is A2. |
+| A2 | `src/ssh/engine.ts` | **Remote execution over the pooled SSH connection** (ssh2 channel): run one command on a host the user configured. Wrapped in a server-side budget (`wrapCommandWithServerBudget`) so a client timeout cannot leave an orphan process on the server. |
+| A3 | `src/ssh/engine.ts` | The **binding** that feeds A2 into the capability probe: `exec: (alias, command, options) => this.exec(...)`. Not a second implementation. |
+| A4 | `src/client/ssh/api.ts` | **Browser-side wrapper**: `fetch(SSH_API.exec, { method: 'POST', … })` → posts to this plugin's own `/api/dsh-ssh/exec`. Runs nothing locally; the server route is loopback + same-origin gated. |
 
 Who can reach each of these:
 
-- **A3 / A4 / A5** — the `ssh_exec` / `ssh_cluster` agent tools, and `POST /api/dsh-ssh/exec`.
-  That route goes through `guard()` (`src/ssh/routes.ts:353`): loopback peer **and** loopback
+- **A2 / A3** — the `ssh_exec` / `ssh_cluster` agent tools, and `POST /api/dsh-ssh/exec`.
+  That route goes through `guard()` (`src/ssh/routes/common.ts`): loopback peer **and** loopback
   `Host` **and** same-origin `Origin` / `Sec-Fetch-Site`. The WebSocket terminal upgrade
-  applies the same check before `handleUpgrade` (`src/ssh/routes.ts:1017`).
-- **A7** — the *in-process* DSH subprocess seam, i.e. the agent's own shell tool inside a
-  local workspace session. There is no HTTP route that reaches it. Its command string is a
-  shell command line by contract (that is what the harness's bash tool passes); the only
-  constraint this plugin adds is the workspace-root jail on `cwd`.
+  applies the same check before `handleUpgrade` (`src/ssh/routes/terminal-ws.ts`).
 
 `execSync` appears nowhere in `src/` or `tests/`.
 
 ## B. "Child process module usage (Node.js)"
 
-`node:child_process` is imported in exactly **one** source file — `src/providers/local/provider.ts`
-(line 20, used at line 310, A7 above). Every other process spawn in `src/` is a *delegation*:
+There is **no `node:child_process` import** anywhere in `src/` (`src/sdk/child-process-adapter.ts`
+only mentions the module name in JSDoc comments). Every process spawn in `src/` is a *delegation*:
 
 | Location | Delegates to |
 |---|---|
-| `src/providers/local/provider.ts:140` | DSH's `LocalSubprocessRuntime` (`this.runtime.spawn(spec)`), after `assertInsideRoot` |
-| `src/switch/switch-subprocess.ts:138` | the routing facade: picks the local or the workspace runtime by `cwd` |
-| `src/remote/remote-subprocess.ts:182` | an SSH exec channel (remote process, never a local child) |
-| `src/remote/search-bridge.ts:225` | the same remote channel, for search helper spawns |
+| `src/switch/switch-subprocess.ts` | the routing facade: picks DSH's `LocalSubprocessRuntime` or the remote `SshSubprocessRuntime` by `cwd` (or ALS ambient workspace) |
+| `src/remote/remote-subprocess.ts` | an SSH exec channel (remote process, never a local child) |
+| `src/remote/search-bridge.ts` | the same remote channel, for search helper spawns |
 
 Tests that spawn processes do so to build their own fixtures — a throwaway local `sshd`
 (`tests/ssh/helpers/sshd.ts`, `tests/ssh/helpers/ssh-server.ts`) and `git` for
@@ -122,7 +114,7 @@ Every IP literal in `src/` is loopback:
 |---|---|
 | `src/host-http.ts:24,33` | the **loopback guard itself** — the allow-list of peer addresses and `Host` names that may reach the plugin's REST routes |
 | `src/client/ssh/locales.ts` (tunnel hints) | UI text describing the local end of a port-forward tunnel |
-| `src/ssh/connection/manager.ts:909` | ssh2 `forwardOut('127.0.0.1', 0, nextHost, nextPort)` — the standard way to open a ProxyJump hop from the client side |
+| `src/ssh/connection/dial.ts` | ssh2 `forwardOut('127.0.0.1', 0, nextHost, nextPort)` — the standard way to open a ProxyJump hop from the client side |
 
 The flagged test hits (`tests/host-http.test.ts:69/91/95`) are **assertions of that guard**:
 they pin that a non-loopback peer, an `Origin` on a different port, and a cross-site fetch are

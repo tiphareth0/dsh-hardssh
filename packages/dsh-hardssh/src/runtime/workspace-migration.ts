@@ -3,7 +3,14 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { readFile, mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { assertValidRecords, isPathUnderAnchor, normalizeAnchorPath, WorkspaceLedger } from './workspace-ledger.ts'
+import {
+  assertValidRecords,
+  isNodeErrorCode,
+  isPathUnderAnchor,
+  isPlainObject,
+  normalizeAnchorPath,
+  WorkspaceLedger,
+} from './workspace-ledger.ts'
 import type { WorkspaceRecord } from './workspace-model.ts'
 import type { SshWorkspaceRecord } from '../protocol.ts'
 
@@ -199,13 +206,6 @@ function canonicalize(value: unknown): unknown {
   return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonicalize(value[key])]))
 }
 
-/** assertLegacyRecord() needs to reject arrays and exotic prototypes, which typeof object cannot distinguish. */
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
-  const prototype = Object.getPrototypeOf(value) as unknown
-  return prototype === Object.prototype || prototype === null
-}
-
 /** WorkspaceLedger.snapshot() does not expose source bytes, so sha256 records an independent migration source/target digest. */
 function sha256(value: Uint8Array): string {
   return createHash('sha256').update(value).digest('hex')
@@ -238,11 +238,6 @@ async function fileExists(path: string): Promise<boolean> {
 /** Date.toISOString() contains filename-hostile colons on Windows, so migration backup names need a portable timestamp. */
 function safeTimestamp(value: Date): string {
   return value.toISOString().replace(/[:.]/g, '-')
-}
-
-/** Error.message cannot reliably identify ENOENT, so strict migration reads inspect Node's machine-readable code. */
-function isNodeErrorCode(error: unknown, code: string): boolean {
-  return typeof error === 'object' && error !== null && 'code' in error && (error as { code?: unknown }).code === code
 }
 
 /** Where a recovered generic ledger came from. */
@@ -414,29 +409,51 @@ export async function inspectGenericLedger(path: string): Promise<'absent' | 're
   }
 
   if (await fileExists(options.legacyPath)) {
+    // Stage the legacy re-import into a sibling temporary path and validate it
+    // BEFORE publishing over `options.genericPath`. A rejected legacy snapshot
+    // must never remain on disk where the next startup would accept it.
+    const stagedLegacy = `${options.genericPath}.legacy-stage-${process.pid}-${randomUUID()}`
+    const cleanupStaged = async (): Promise<void> => {
+      for (const suffix of ['', '.last-good']) {
+        try { await rm(`${stagedLegacy}${suffix}`, { force: true }) } catch { /* best-effort cleanup */ }
+      }
+    }
     try {
       // reportPath omitted on purpose (see the doc comment above).
       await migrateLegacySshLedger({
         mode: 'generic',
         legacyPath: options.legacyPath,
-        genericPath: options.genericPath,
+        genericPath: stagedLegacy,
       })
     } catch (error) {
+      await cleanupStaged()
       const message = error instanceof Error ? error.message : String(error)
       log(`[dsh-hardssh] ledger recovery could not re-import the legacy source '${options.legacyPath}': ${message}`)
       return { recovered: false, reason: `legacy re-import failed: ${message}` }
     }
-    const restored = await readLedgerRecords(options.genericPath)
+    const restored = await readLedgerRecords(stagedLegacy)
     if (restored === undefined) {
+      await cleanupStaged()
       const reason = 'legacy source is insufficient: the re-import produced no readable ledger'
       log(`[dsh-hardssh] ${reason} ('${options.legacyPath}')`)
       return { recovered: false, reason }
     }
     const problem = candidateProblem(restored, options.expectedIds)
     if (problem !== undefined) {
+      await cleanupStaged()
       const reason = `legacy source is insufficient: ${problem}`
       log(`[dsh-hardssh] ${reason} ('${options.legacyPath}')`)
       return { recovered: false, reason }
+    }
+    try {
+      await mkdir(dirname(options.genericPath), { recursive: true })
+      await rename(stagedLegacy, options.genericPath)
+    } catch (error) {
+      await cleanupStaged()
+      const message = error instanceof Error ? error.message : String(error)
+      return { recovered: false, reason: `legacy re-import publish failed: ${message}` }
+    } finally {
+      try { await rm(`${stagedLegacy}.last-good`, { force: true }) } catch { /* best-effort cleanup */ }
     }
     log(`[dsh-hardssh] rebuilt '${options.genericPath}' by re-importing the legacy source '${options.legacyPath}' (${restored.length} workspace(s))`)
     return { recovered: true, source: 'legacy', path: options.legacyPath, recordCount: restored.length }

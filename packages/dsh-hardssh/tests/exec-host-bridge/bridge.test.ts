@@ -324,7 +324,7 @@ describe('agent/created routing', () => {
     ctx.emit('agent/created', payload)
 
     await vi.waitFor(() => expect(policy.setCurrentHost).toHaveBeenCalledTimes(1))
-    const target = { kind: 'exec-host', id: 'hardssh-dev', cwd: '/srv/app' }
+    const target = { kind: 'exec-host', id: 'hardssh-dev', cwd: '/srv/app/sub' }
     expect(transport.probe).toHaveBeenCalledTimes(1)
     expect(policy.setAllowedHosts).toHaveBeenCalledWith(payload.session, [target])
     expect(policy.setCurrentHost).toHaveBeenCalledWith(payload.agent, target)
@@ -338,7 +338,7 @@ describe('agent/created routing', () => {
       routed: true,
       alias: 'dev',
       handle: 'hardssh-dev',
-      remoteRoot: '/srv/app',
+      remoteRoot: '/srv/app/sub',
       cwd: '/anchors/ws1/sub',
     })
     expect(policy.setCurrentHost).toHaveBeenCalledTimes(1)
@@ -374,7 +374,7 @@ describe('agent/created routing', () => {
     })
     await expect(handle.routeAgentCreated(makePayload())).resolves.toMatchObject({ routed: false, reason: 'binding-failed' })
     expect(policy.setAllowedHosts).toHaveBeenCalledTimes(2)
-    expect(policy.setAllowedHosts).toHaveBeenNthCalledWith(1, expect.anything(), [{ kind: 'exec-host', id: 'hardssh-dev', cwd: '/srv/app' }])
+    expect(policy.setAllowedHosts).toHaveBeenNthCalledWith(1, expect.anything(), [{ kind: 'exec-host', id: 'hardssh-dev', cwd: '/srv/app/sub' }])
     expect(policy.setAllowedHosts).toHaveBeenNthCalledWith(2, expect.anything(), [{ kind: 'local' }])
   })
 

@@ -112,5 +112,27 @@ export function opsRoutes(ctx: SshRouteContext): WebRoute[] {
         }
       },
     },
+    {
+      kind: 'exact',
+      path: SSH_API.refreshEnv,
+      handler: async (req, res) => {
+        if (!ctx.guard(req, res, 'POST')) return
+        const request = requestAbort(req, res)
+        try {
+          const body = await readJsonBody(req)
+          const alias = typeof body?.alias === 'string' ? body.alias.trim() : ''
+          if (alias === '') {
+            writeJson(res, 400, { error: 'alias is required' })
+            return
+          }
+          const env = await engine.refreshRemoteEnvironment(alias)
+          writeJson(res, 200, { ok: true, alias, count: env.size })
+        } catch (error) {
+          writeJson(res, 500, safeErrorBody(error))
+        } finally {
+          request.dispose()
+        }
+      },
+    },
   ]
 }

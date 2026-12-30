@@ -27,8 +27,14 @@ import { dirname, join } from 'node:path'
 import type { Writable } from 'node:stream'
 import { WebSocket, WebSocketServer, type RawData } from 'ws'
 import { shellQuote } from '../shell.ts'
+import { checkCommand } from '../ssh/command-policy.ts'
+import type { SshCommandPolicy } from '../ssh/protocol.ts'
+import { readScrubbedRemoteEnvironment } from '../remote/environment.ts'
+import type { SshEngine } from '../ssh/engine.ts'
 
 const MAX_WS_PAYLOAD = 64 * 1024 * 1024
+const MAX_PENDING_MESSAGES = 256
+const MAX_PENDING_BYTES = 4 * 1024 * 1024
 const DESCRIPTOR_FILE = 'hardssh-mcp-bridge.json'
 
 export interface McpBridgeSession {
@@ -43,6 +49,8 @@ export interface McpBridgeSession {
 /** The narrow host-engine surface the bridge needs. */
 export interface McpBridgeEngine {
   openExec(alias: string, command: string): Promise<McpBridgeSession>
+  find?(alias: string): { commandPolicy?: SshCommandPolicy } | undefined
+  exec?: SshEngine['exec']
 }
 
 export interface McpBridgeOpenRequest {
@@ -77,6 +85,7 @@ interface BridgeConnection {
   readonly ws: WebSocket
   state: ConnectionState
   pending: PendingMessage[]
+  pendingBytes: number
   closed: boolean
   exited: boolean
   session?: McpBridgeSession
@@ -145,7 +154,8 @@ export function parseMcpBridgeRequest(value: unknown): McpBridgeOpenRequest {
 export function buildRemoteMcpCommand(request: McpBridgeOpenRequest): string {
   const argv = request.argv.map(argument => shellQuote(argument)).join(' ')
   const envEntries = Object.entries(request.env ?? {}).map(([name, value]) => shellQuote(`${name}=${value}`))
-  const envPrefix = envEntries.length > 0 ? `env ${envEntries.join(' ')} ` : ''
+  // `--` separates env assignments/options from argv[0] even if argv[0] starts with `-` or contains `=`.
+  const envPrefix = envEntries.length > 0 ? `env ${envEntries.join(' ')} -- ` : ''
   const cwdPrefix = request.cwd !== undefined && request.cwd.length > 0
     ? `cd -- ${shellQuote(request.cwd)} && `
     : ''
@@ -327,6 +337,7 @@ export class McpBridgeServer {
       ws,
       state: 'init',
       pending: [],
+      pendingBytes: 0,
       closed: false,
       exited: false,
     }
@@ -350,7 +361,12 @@ export class McpBridgeServer {
       return
     }
     if (connection.state === 'opening') {
+      if (connection.pending.length >= MAX_PENDING_MESSAGES || connection.pendingBytes + data.length > MAX_PENDING_BYTES) {
+        this.failConnection(connection, 'mcp-bridge: pre-ready message buffer limit exceeded', 1009)
+        return
+      }
       connection.pending.push({ data, isBinary })
+      connection.pendingBytes += data.length
       return
     }
     this.dispatchOpenMessage(connection, data, isBinary)
@@ -365,7 +381,32 @@ export class McpBridgeServer {
       return
     }
     try {
-      const command = buildRemoteMcpCommand(request)
+      // Enforce per-host commandPolicy on MCP commands just like bash/ssh_exec.
+      const policy = typeof this.engine.find === 'function' ? this.engine.find(request.alias)?.commandPolicy : undefined
+      if (policy !== undefined) {
+        const program = request.argv[0] ?? ''
+        const base = program.split(/[\\/]/).pop() ?? program
+        const denial = checkCommand(request.alias, base, policy) ?? checkCommand(request.alias, request.argv.join(' '), policy)
+        if (denial !== undefined) {
+          this.failConnection(connection, denial, 1008)
+          return
+        }
+      }
+      // Inherit cached remote login PATH when the caller didn't override PATH
+      // so uvx/node/conda-installed MCP servers are found.
+      let effectiveRequest = request
+      if (request.env?.PATH === undefined && typeof this.engine.exec === 'function') {
+        try {
+          const remoteEnv = await readScrubbedRemoteEnvironment(this.engine as SshEngine, request.alias)
+          const remotePath = remoteEnv.get('PATH')
+          if (remotePath !== undefined && remotePath !== '') {
+            effectiveRequest = { ...request, env: { ...(request.env ?? {}), PATH: remotePath } }
+          }
+        } catch {
+          // Best-effort: proceed with the server's default non-interactive PATH.
+        }
+      }
+      const command = buildRemoteMcpCommand(effectiveRequest)
       const session = await this.engine.openExec(request.alias, command)
       if (connection.closed || connection.state === 'closed') {
         this.killSession(session)
@@ -394,6 +435,7 @@ export class McpBridgeServer {
       this.sendJson(connection.ws, { type: 'ready' })
       const pending = connection.pending
       connection.pending = []
+      connection.pendingBytes = 0
       for (const item of pending) {
         if (connection.closed || connection.state !== 'open') break
         this.dispatchOpenMessage(connection, item.data, item.isBinary)
@@ -417,6 +459,10 @@ export class McpBridgeServer {
     if (!isRecord(parsed)) return
     if (parsed.type === 'stdin' && typeof parsed.data === 'string') {
       this.writeToSession(connection, Buffer.from(parsed.data, 'base64'))
+    } else if (parsed.type === 'stdin-end') {
+      // Half-close remote stdin so the MCP server can flush its final response
+      // before exiting (do NOT kill the session immediately).
+      try { connection.session?.stdin.end() } catch { /* channel gone */ }
     } else if (parsed.type === 'signal' && typeof parsed.signal === 'string') {
       try { connection.session?.signal(parsed.signal) } catch { /* channel gone */ }
     } else if (parsed.type === 'close') {

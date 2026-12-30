@@ -414,6 +414,8 @@ export function createFsPromisesAdapter(fs: FileSystem, options: FsPromisesAdapt
     async realpath(path) {
       try {
         const target = await fs.resolve(path, { cwd })
+        const info = await fs.stat(target)
+        if (info === undefined) throw nodeError('ENOENT', `ENOENT: no such file or directory, realpath '${path}'`)
         return fs.processPath(target)
       } catch (error: unknown) {
         throw fsErrorToNodeErrno(error)

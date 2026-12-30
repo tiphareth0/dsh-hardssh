@@ -8,16 +8,17 @@
 ## 核心优势
 
 - **对插件零改动**：`cordis.patch.yml` 禁用部署自带的 `fs-sandbox` / `subprocess` 行，由本包提供路由门面。任何走标准 `ctx.fs` / `ctx.subprocess` 的插件与标准工具，在 SSH 工作区会话里自动运行在远端。
-- **通用工作区底座**：`WorkspaceRecord` / `Provider` / `Connection` / 能力契约 + Registry / Ledger / Router，与 SSH 解耦。SSH 只是一个 provider（如 `ssh`、`local`），可继续接 docker / wsl / 云 devbox，上层插件与 UI 不改；单一运行时，全链路读同一个台账。
+- **通用工作区底座**：`WorkspaceLedger` 单账本 + `WorkspaceWorldPool`（内部 SSH world 缓存）+ 公共 `ctx.workspaceRuntime`；SSH 是当前内置的远端 backend，本地执行由 `WorkspaceTarget` 直接包装 `SandboxedFileSystem` / `LocalSubprocessRuntime`。旧的 `WorkspaceProvider` / `WorkspaceRegistry` / `WorkspaceRouter` 和 `ctx.workspaceCore` 已移除。
 - **少数插件只需改几处接口**：给 agent 的执行手册见 [`SKILLS.md`](./SKILLS.md)——判定命令、接口对照表、可照抄代码与自检清单。
 
 ## 架构
 
 - **单一共享实例**：`HostStore` + `SshEngine`（ssh2 连接池）在 `src/index.ts` 创建一次，SSH 运维与 SSH 工作区共用同一引擎 —— 配置变更（PATCH/DELETE）同时失效所有连接，无双池问题。
-- **接缝切换**：`cordis.patch.yml` 禁用部署自带的 `fs-sandbox` / `subprocess` 行，由 `dsh-hardssh/fs`、`dsh-hardssh/subprocess` 提供 provider 路由门面（本地 = 沙箱化原实现；远端 = 该 workspace 连接上的 `workspace.fs` / `workspace.process` capability）。
+- **接缝切换**：`cordis.patch.yml` 禁用部署自带的 `fs-sandbox` / `subprocess` 行，由 `dsh-hardssh/fs`、`dsh-hardssh/subprocess` 提供路由门面（本地 = 沙箱化原实现；远端 = `WorkspaceWorldPool` 缓存的 `SshFileSystem` / `SshSubprocessRuntime`）。
 - **REST**：`/api/dsh-ssh`（运维路由，loopback-only）+ `/api/dsh-hardssh`（工作区路由，loopback-only）。
-- **工作区核心服务**：`ctx.workspaceCore`（通用 WorkspaceCore：台账 + provider 路由 + capability 连接）是**唯一**的工作区运行时；`ctx.hardsshCore` 只保留 `hosts` + `engine` 供 SSH 专用集成消费（如四列 IDE 形态的 `dsh-workbench-tiphareth`）。
-- **公开入口**：`@tiphareth/dsh-hardssh/base`（通用底座实现）、`@tiphareth/dsh-hardssh/workspace`（平台无关类型面）。
+- **工作区核心服务**：`ctx.workspaceRuntime`（单一的 `WorkspaceRuntimeService`：基于 `WorkspaceLedger` + 共享 SSH world pool + `registerBackend()`）对外提供统一的工作区 SDK；`ctx.hardsshCore` 只保留 `hosts` + `engine` 供 SSH 专用集成消费。
+- **公开入口**：`@tiphareth/dsh-hardssh/runtime`（`WorkspaceRuntimeService` / 适配器 / `StagingManager` / `exposeRemoteHttpMcp`）、`@tiphareth/dsh-hardssh/mcp-bridge`。
+- **迁移提示**：仍使用旧 `ctx.workspaceCore` / `@tiphareth/dsh-hardssh/workspace` 的下游（如 `dsh-workbench`）需迁移到 `ctx.workspaceRuntime` / `@tiphareth/dsh-hardssh/runtime`。
 
 ## 界面入口（全部走标准插件扩展点）
 
@@ -47,7 +48,7 @@
 - **空闲不自动断连（0.2.9）**：连接默认**永不因空闲回收**（keepalive 每 15s 维持链路），避免久不操作后内存里的会话密码被丢弃、下一次运行报 `NeedsPasswordError` 并吞掉消息；需要控制连接数时用插件配置 `idleTimeoutMs`（1min–24h，`0`/非正数=永不）。
 - **工作区文件面板显示远端地址**：面板根锚在本机（会话 cwd），内容已经是远端、地址与面包屑也重写为远端根，避免「地址是本机、内容是服务器」的错觉。
 - **终端 shell 解析已从根上兜底（0.2.8）**：DSH 终端控制器先 `resolveExecutable()` 再 spawn；Windows Store 版 PowerShell 的 App Execution Alias 会让这一步直接抛 `is not an executable file`。插件的解析层会把 `WindowsApps` 别名换成真实可执行文件，解析失败且命令是 shell 名时回退 `Program Files\PowerShell\7\pwsh.exe` → `System32\WindowsPowerShell\v1.0\powershell.exe` → `ComSpec`；非 shell 命令不受影响。
-- **终端诊断日志**：`~/.dsh/dsh-hardssh-terminal.log` 记录每次侧边栏终端 spawn 的 cwd、清洗前后 argv 与 local/remote 路由，便于定位终端问题（只记这些，不记环境变量与凭据）。
+- **终端诊断日志（默认关闭）**：设置 `DSH_HARDSSH_DEBUG_TERMINAL=1` 时才写入 `~/.dsh/dsh-hardssh-terminal.log`，记录每次侧边栏终端 spawn 的 cwd、清洗前后 argv 与 local/remote 路由，便于定位终端问题（只记这些，不记环境变量与凭据）。
 - **状态徽章只读**：左侧面板每 3 秒读取 `/api/dsh-ssh/connections`（连接池 live alias 列表）刷新「已连接 / 未连接」徽章，**不会**主动拨号。
 
 ## 主机命令守卫（可选，默认不拦截）
@@ -122,9 +123,9 @@ pnpm --filter dsh-hardssh build       # 产出 lib/（构建前先清空，避�
 
 - `/api/dsh-ssh/*` 与 `/api/dsh-hardssh/*` 仅限 loopback（含同源校验）。
 - 认证材料沿用 `~/.dsh/dsh-ssh.json`（0600 / 0700），不新增存储。
-- 路径 gate：远程操作 root 必须等于 resolved remoteRoot；相对路径禁止 `..`；`workspace.fs` / `workspace.process` capability 在解析后的 canonical 路径上再做一次 root 收敛（symlink 逃逸 fail closed）。
+- 路径 gate：远程操作 root 必须等于 resolved remoteRoot；相对路径禁止 `..`；远端 `target.fs` 在解析后的 canonical 路径上再做一次 root 收敛（symlink 逃逸 fail closed）。
 - 远程操作消耗真实远程资源：工具描述与宣告段明确「先确认再执行」；`remote_search` 有深度与条数上限；`glob` / `grep` 在 SSH 会话里由搜索桥代答（同一条 ripgrep argv，或搜索阶梯），不会把本机结果冒充服务器内容——宿主机既无 rg 也无 GNU grep 时，正则检索明确报错而不是把正则当字面量搜。
-- 客户端路径不会被当成服务器路径：绑定会话的 cwd 是本机锚点目录，两个 seam 在派发前把它映射到工作区远端根（`src/switch/anchor-path.ts`）；根之外的**词法**越界按 `FS_NOT_FOUND` 作答，使 `dsh-agent-instructions` 从会话 cwd 向上找项目根的探测能继续走，而符号链接逃逸仍按 `FS_IO_ERROR` fail closed。
+- 客户端路径不会被当成服务器路径：绑定会话的 cwd 是本机锚点目录，两个 seam 在派发前把它映射到工作区远端根（`src/shared/path-utils.ts`）；根之外的**词法**越界按 `FS_NOT_FOUND` 作答，使 `dsh-agent-instructions` 从会话 cwd 向上找项目根的探测能继续走，而符号链接逃逸仍按 `FS_IO_ERROR` fail closed。
 - SSH 模式下本机沙箱不对远程执行生效（远程进程无法被本地内核沙箱约束）：门面的 `sandboxMode` 委托本地后端的真实模式（`write` / `edit` 的沙箱升级入口据此注册），而远端世界的升级策略在门面处**显式丢弃**。
 - 凭据默认不落盘；`secretStorage: vault` 时以 AES-256-GCM + scrypt 加密存储于 `~/.dsh/ssh-secrets/dsh-ssh-vault.json`（被 fs seam 拒绝访问），且 `DSH_CREDENTIAL_PASSWORD` 自动解锁默认关闭（需 `vaultAutoUnlock: env`）。会话密码按**连接存活期**复用，连接池回收即失效。
 

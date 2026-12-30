@@ -20,8 +20,8 @@
  * a remote-bound session, which the workspace-search bridge answers from the
  * bound host instead of searching the local anchor placeholder.
  *
- * The generic WorkspaceCore is the only production workspace runtime. On the
- * first upgraded boot, the frozen legacy SSH ledger is imported once into
+ * The single WorkspaceLedger + internal WorkspaceWorldPool are the only
+ * production workspace runtime. On the first upgraded boot, the frozen legacy SSH ledger is imported once into
  * `~/.dsh/workspaces/index.v1.json`; the atomic migration report is the durable
  * cutover marker. Emergency generic-to-legacy conversion is an offline export,
  * never an alternate in-process routing mode.
@@ -49,7 +49,8 @@ import { checkCommand, commandGuardTargets } from './ssh/command-policy.ts'
 import { KnownHostsStore } from './ssh/known-hosts.ts'
 import { withSshConfig } from './ssh/ssh-config.ts'
 import { Vault } from './ssh/vault.ts'
-import { mountWorkspaceCore, genericLedgerPath, type WorkspaceCore } from './runtime/workspace-core.ts'
+import { WorkspaceLedger, genericAnchorRoot, genericLedgerPath } from './runtime/workspace-ledger.ts'
+import { WorkspaceWorldPool, mountWorkspaceSeam } from './runtime/world-pool.ts'
 import { mountAmbientWorkspaceHooks } from './runtime/ambient-hooks.ts'
 import { mountWorkspaceRuntime } from './runtime/service.ts'
 import { mountExecHostBridge } from './exec-host-bridge/index.ts'
@@ -354,7 +355,10 @@ export interface GenericBootOptions {
  * On any failure the promise rejects and the core stays NOT ready, so workspace
  * consumers fail closed instead of silently operating local files.
  */
-export async function bootstrapGenericWorkspaceCore(core: WorkspaceCore, options: GenericBootOptions): Promise<void> {
+export async function bootstrapGenericWorkspaceCore(
+  target: { initialize(): Promise<void> },
+  options: GenericBootOptions,
+): Promise<void> {
   const reportPath = options.reportPath ?? join(options.genericPath, '..', 'migration-report.json')
   const marker = readGenericCutoverMarker(reportPath)
   if (marker === undefined) {
@@ -385,7 +389,7 @@ export async function bootstrapGenericWorkspaceCore(core: WorkspaceCore, options
       writeRecoveryReport(options.genericPath, marker, recovery)
     }
   }
-  await core.initialize()
+  await target.initialize()
 }
 
 /** Best-effort sidecar record of one automatic ledger recovery. */
@@ -650,11 +654,12 @@ export function apply(ctx: Context, config?: Config): void {
     vault?.dispose()
   }, 'dsh-hardssh: engine')
 
-  // Canonical provider-neutral workspace runtime. It is the only in-process
-  // ledger/router used by fs, subprocess, routes, tools and host-delete guards.
-  const genericCore = mountWorkspaceCore(ctx, { engine, hosts })
-  health.set('workspaceCore', { state: 'degraded', reason: 'workspace core is still initializing' })
-  const boot = bootstrapGenericWorkspaceCore(genericCore, {
+  // Single workspace ledger + seam world pool shared by fs, subprocess, routes,
+  // tools, host-delete guards, and the public ctx.workspaceRuntime SDK service.
+  const ledger = new WorkspaceLedger(genericLedgerPath(), genericAnchorRoot())
+  const worldPool = mountWorkspaceSeam(ctx, new WorkspaceWorldPool(ctx, ledger, engine))
+  health.set('workspaceCore', { state: 'degraded', reason: 'workspace runtime is still initializing' })
+  const boot = bootstrapGenericWorkspaceCore(worldPool, {
     legacyPath: ledgerPath(),
     genericPath: genericLedgerPath(),
     // The atomically published report is also the permanent cutover marker.
@@ -663,18 +668,24 @@ export function apply(ctx: Context, config?: Config): void {
   void boot.then(() => {
     health.set('workspaceCore', { state: 'ready' })
   }).catch((error: unknown) => {
-    // A failed startup must not become an unhandled rejection: consumers await
-    // this same promise and fail closed; there is no in-process legacy fallback.
     health.set('workspaceCore', {
       state: 'failed',
       reason: `workspace runtime failed to initialize: ${error instanceof Error ? error.message : String(error)}`,
     })
-    console.error('[dsh-hardssh] generic workspace runtime failed to initialize — workspace consumers will fail closed (no silent local fallback):', error instanceof Error ? error.message : String(error))
+    console.error('[dsh-hardssh] workspace runtime failed to initialize — workspace consumers will fail closed (no silent local fallback):', error instanceof Error ? error.message : String(error))
   })
-  // Preserve the established SSH anchor layout across the one-time import.
-  const workspaces: WorkspaceStoreView = new GenericWorkspaceStore(genericCore, boot, anchorRoot())
+  const workspaces: WorkspaceStoreView = new GenericWorkspaceStore(ledger, boot, anchorRoot())
   ctx.effect(() => mountAmbientWorkspaceHooks(ctx, workspaces), 'dsh-hardssh: ambient workspace context')
-  mountWorkspaceRuntime(ctx, { core: genericCore, engine })
+  mountWorkspaceRuntime(ctx, {
+    ledger,
+    worldPool,
+    engine,
+    sessionCwd: (sessionId) => {
+      const sessions = ctx.get('sessions') as { get?: (id: string) => { header?: { cwd?: string } } | undefined } | undefined
+      const cwd = sessions?.get?.(sessionId)?.header?.cwd
+      return typeof cwd === 'string' && cwd !== '' ? cwd : undefined
+    },
+  })
 
   // Host-side MCP-over-SSH bridge endpoint: the CLI reuses this engine's
   // connection pool and session credentials instead of re-prompting.
@@ -688,10 +699,13 @@ export function apply(ctx: Context, config?: Config): void {
   }, 'dsh-hardssh: mcp bridge')
 
   // SSH-specific integrations retain only the shared host store and engine.
-  // dsh-workbench consumes `workspaceCore` directly; no sshWorkspaceCore or
-  // synchronous compatibility runner alias remains.
+  // Public workspace consumers use ctx.workspaceRuntime; the old workspaceCore
+  // service and provider layer have been removed.
   const core: HardsshCore = { hosts: secureHosts, engine }
   ctx.provide('hardsshCore', core)
+
+  // Late-bound hook so SSH host CRUD notifies the Plane 1 exec-host bridge once mounted.
+  let notifyExecHostBridge: ((alias: string) => void) | undefined
 
   // SSH operations capability (host manager, ssh_* tools, /api/dsh-ssh,
   // terminal, settings, prompt) — mounted against the SAME engine/store and
@@ -706,6 +720,7 @@ export function apply(ctx: Context, config?: Config): void {
       ledger: workspaces,
       health,
       config: { enabled: resolved.enabled, announceToAgent: resolved.announceToAgent },
+      onHostChanged: (alias) => { notifyExecHostBridge?.(alias) },
     })
 
   // Per-host command guard (tool layer). Default is NO interception: only hosts
@@ -750,7 +765,14 @@ export function apply(ctx: Context, config?: Config): void {
     health,
     logger: console,
   }, { execHostBridge: resolved.execHostBridge })
-  ctx.effect(() => () => { execHostBridge.dispose() }, 'dsh-hardssh: exec-host bridge')
+  notifyExecHostBridge = (alias) => {
+    execHostBridge.invalidate(alias)
+    execHostBridge.sync()
+  }
+  ctx.effect(() => () => {
+    notifyExecHostBridge = undefined
+    execHostBridge.dispose()
+  }, 'dsh-hardssh: exec-host bridge')
 
   // Host workspace registration hooks (make the anchor a real sidebar
   // workspace). The registry is optional — headless profiles lack it.
@@ -833,9 +855,8 @@ export function apply(ctx: Context, config?: Config): void {
   ctx.inject(['workspace'], () => { reconcileStartupOnce() })
   ctx.inject(['workspaceRegistry'], () => { reconcileStartupOnce() })
 
-  // Bound-workspace ops always open the generic logical connection and use its
-  // workspace.fs/workspace.search capabilities.
-  const toolOps = capabilityToolOpsResolver(workspaces, genericCore)
+  // Bound-workspace ops reuse the shared SSH world pool (fs + search).
+  const toolOps = capabilityToolOpsResolver(workspaces, worldPool)
   const tools = makeWorkspaceTools({ workspaces, ops: toolOps })
   ctx.effect(() => {
     const disposers = tools.map(tool => ctx.tools.register(tool))

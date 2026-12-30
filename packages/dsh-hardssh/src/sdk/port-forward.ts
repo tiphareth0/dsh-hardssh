@@ -43,6 +43,7 @@ export interface TunnelEngineLike {
     options: { remotePort: number; remoteHost?: string; localPort?: number },
   ): Promise<{ id: string; localPort: number }>
   stopTunnel(id: string): boolean
+  onConnectionState?(listener: (alias: string, state: 'connected' | 'reconnecting' | 'degraded' | 'disconnected') => void): () => void
 }
 
 export interface PortForwardManagerOptions {
@@ -99,6 +100,7 @@ export class PortForwardManager {
   private readonly entries = new Map<string, Entry>()
   private readonly openTunnel: OpenTunnel
   private readonly closeTunnel: CloseTunnel | undefined
+  private readonly unsubscribeState: (() => void) | undefined
   private disposed = false
 
   constructor(options: PortForwardManagerOptions) {
@@ -107,6 +109,12 @@ export class PortForwardManager {
     this.localHost = options.localHost ?? '127.0.0.1'
 
     const engine = options.engine
+    if (typeof engine?.onConnectionState === 'function') {
+      this.unsubscribeState = engine.onConnectionState((changedAlias, state) => {
+        if (changedAlias !== this.alias) return
+        if (state === 'disconnected') this.evictFailedEntries()
+      })
+    }
     if (options.openTunnel !== undefined) {
       this.openTunnel = options.openTunnel
     } else if (engine !== undefined) {
@@ -155,6 +163,10 @@ export class PortForwardManager {
     let entry = this.entries.get(key)
     if (entry === undefined || entry.closing || entry.closed) {
       entry = this.createEntry(key, remoteHost, remotePort, opts.localPort)
+    } else if (opts.localPort !== undefined && entry.endpoint !== undefined && entry.endpoint.localPort !== opts.localPort) {
+      throw new Error(
+        `PortForwardManager: tunnel for ${key} is already bound to localPort ${entry.endpoint.localPort}, cannot bind requested localPort ${opts.localPort}`,
+      )
     }
     const selected = entry
     selected.refs += 1
@@ -179,6 +191,7 @@ export class PortForwardManager {
   async dispose(): Promise<void> {
     if (this.disposed) return
     this.disposed = true
+    this.unsubscribeState?.()
     const entries = [...this.entries.values()]
     this.entries.clear()
     for (const entry of entries) {
@@ -189,6 +202,16 @@ export class PortForwardManager {
     const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason as unknown] : [])
     if (failures.length > 0) {
       throw new AggregateError(failures, 'PortForwardManager.dispose failed')
+    }
+  }
+
+  /** Drop cached tunnels when the underlying SSH transport disconnects so new
+   *  callers do not receive a dead localPort. */
+  private evictFailedEntries(): void {
+    for (const [key, entry] of [...this.entries.entries()]) {
+      this.entries.delete(key)
+      entry.closing = true
+      entry.closed = true
     }
   }
 
@@ -260,11 +283,12 @@ export class PortForwardManager {
       if (signal.aborted) queueMicrotask(onAbort)
       else signal.addEventListener('abort', onAbort, { once: true })
     }
-    const localHost = this.localHost
+    const hostFor = (): string => entry.endpoint?.localHost ?? this.localHost
+    const formatUrlHost = (host: string): string => (host.includes(':') && !host.startsWith('[') ? `[${host}]` : host)
     return {
-      localHost,
+      get localHost(): string { return hostFor() },
       get localPort(): number { return entry.endpoint?.localPort ?? 0 },
-      get url(): string { return `http://${localHost}:${entry.endpoint?.localPort ?? 0}` },
+      get url(): string { return `http://${formatUrlHost(hostFor())}:${entry.endpoint?.localPort ?? 0}` },
       dispose,
     }
   }

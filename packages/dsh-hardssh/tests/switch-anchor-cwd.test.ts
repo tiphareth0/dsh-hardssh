@@ -26,12 +26,10 @@ import type { FileSystem } from '@deepseek-ai/dsh-fs'
 import type { SubprocessHandle, SubprocessRuntime, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import { SwitchFileSystem } from '../src/switch/switch-fs.ts'
 import { SwitchSubprocessRuntime } from '../src/switch/switch-subprocess.ts'
-import { translateAnchorPath } from '../src/switch/anchor-path.ts'
+import { translateAnchorPath } from '../src/shared/path-utils.ts'
 import { WorkspaceLedger } from '../src/runtime/workspace-ledger.ts'
-import { WorkspaceProviderRegistry } from '../src/runtime/workspace-registry.ts'
-import { DefaultWorkspaceCore } from '../src/runtime/workspace-core.ts'
+import { WorkspaceWorldPool } from '../src/runtime/world-pool.ts'
 import { legacySshRecordToWorkspaceRecord } from '../src/runtime/workspace-migration.ts'
-import { createSshWorkspaceProvider } from '../src/runtime/ssh-workspace-provider.ts'
 import { anchorWorldFor, genericFsWorldFor, genericFsWorldForNamespace } from '../src/fs.ts'
 import { FakeEngine, asSshEngine } from './providers/fake-ssh-engine.ts'
 import type { SshWorkspaceRecord } from '../src/protocol.ts'
@@ -140,10 +138,8 @@ describe('project-root walk with a POSIX anchor (the walk must never abort)', ()
     const ledgerPath = join(ledgerDir, 'index.json')
     writeFileSync(ledgerPath, JSON.stringify([legacySshRecordToWorkspaceRecord(record)]), 'utf8')
     const ctx = new Context()
-    const providers = new WorkspaceProviderRegistry()
-    providers.register(createSshWorkspaceProvider(asSshEngine(new FakeEngine()), ctx))
-    const core = new DefaultWorkspaceCore(new WorkspaceLedger(ledgerPath, ledgerDir), providers)
-    await core.initialize()
+    const pool = new WorkspaceWorldPool(ctx, new WorkspaceLedger(ledgerPath, ledgerDir), asSshEngine(new FakeEngine()))
+    await pool.initialize()
 
     const localFs = {
       resolve: vi.fn(async (path: string) => ({ targetKey: path, displayPath: path })),
@@ -151,9 +147,9 @@ describe('project-root walk with a POSIX anchor (the walk must never abort)', ()
     } as unknown as FileSystem
     const facade = new SwitchFileSystem(new Context(), {
       local: localFs,
-      worldForAnchorPath: (path) => anchorWorldFor(core, anchorRootDir, path),
-      worldFor: (cwd) => genericFsWorldFor(core, cwd, [anchorRootDir]) ?? { backend: localFs, namespace: '' },
-      worldForNamespace: (namespace) => genericFsWorldForNamespace(core, namespace),
+      worldForAnchorPath: (path) => anchorWorldFor(pool, anchorRootDir, path),
+      worldFor: (cwd) => genericFsWorldFor(pool, cwd, [anchorRootDir]) ?? { backend: localFs, namespace: '' },
+      worldForNamespace: (namespace) => genericFsWorldForNamespace(pool, namespace),
     })
 
     const probed: string[] = []
@@ -184,6 +180,6 @@ describe('project-root walk with a POSIX anchor (the walk must never abort)', ()
     expect(probed).toContain('/home/me/.git')
     expect(probed).toContain('/.git')
 
-    await core.closeAll()
+    await pool.dispose()
   })
 })

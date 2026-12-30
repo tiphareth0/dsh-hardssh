@@ -3,7 +3,7 @@ import { Context } from '@deepseek-ai/cordis'
 import type { FileSystem } from '@deepseek-ai/dsh-fs'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { describe, expect, it, vi } from 'vitest'
-import type { WorkspaceCore } from '../../src/runtime/workspace-core.ts'
+import type { WorkspaceLedger } from '../../src/runtime/workspace-ledger.ts'
 import { WorkspaceRuntimeServiceImpl } from '../../src/runtime/service.ts'
 import type { WorkspaceRecord } from '../../src/runtime/workspace-model.ts'
 
@@ -22,19 +22,12 @@ const record: WorkspaceRecord = {
 function setup() {
   const fs = { resolve: vi.fn(), readBytes: vi.fn(), writeBytes: vi.fn() } as unknown as FileSystem
   const subprocess = { spawn: vi.fn(), resolveExecutable: vi.fn() } as unknown as SubprocessRuntime
-  const connection = {
-    workspaceId: record.id,
-    providerId: 'ssh',
-    get: (capability: string) => capability === 'workspace.fs' ? fs : capability === 'workspace.process' ? subprocess : undefined,
-    status: () => 'ready',
-    close: async () => {},
-  }
-  const core = {
-    ledger: { snapshotSync: () => ({ records: [record] }) },
+  const ledger = {
+    snapshotSync: () => ({ records: [record], revision: 1 }),
     get: async (id: string) => (id === record.id ? record : undefined),
     findByAnchor: async (path: string) => (path === anchor || path.startsWith(`${anchor}/`) ? record : undefined),
-    openById: async () => connection,
-  } as unknown as WorkspaceCore
+    subscribe: () => () => {},
+  } as unknown as WorkspaceLedger
   let stateListener: ((alias: string, state: string) => void) | undefined
   const engine = {
     onConnectionState: vi.fn((listener: (alias: string, state: 'connected' | 'reconnecting' | 'degraded' | 'disconnected') => void) => {
@@ -44,7 +37,8 @@ function setup() {
   }
   const ctx = new Context()
   const service = new WorkspaceRuntimeServiceImpl(ctx, {
-    core,
+    ledger,
+    resolveSshWorld: () => ({ fs, subprocess }),
     engine: engine as never,
     localFs: {} as FileSystem,
     localSubprocess: {} as SubprocessRuntime,

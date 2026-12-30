@@ -37,7 +37,7 @@ export function setLanguage(zhMode: boolean): void {
 }
 
 function applyLocaleId(id: unknown): void {
-  const next = typeof id === 'string' && id.toLowerCase().startsWith('en') ? 'en' : 'zh'
+  const next = typeof id === 'string' && id.toLowerCase().startsWith('zh') ? 'zh' : 'en'
   if (next === activeLanguage) return
   activeLanguage = next
   notify()

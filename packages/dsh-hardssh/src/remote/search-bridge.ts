@@ -397,35 +397,53 @@ export class SshSearchBridgeHandle implements SubprocessHandle {
       })
       this.active = forwarded
       // Pipe-mode callers read the exposed PassThrough streams; the forwarded
-      // run has its own streams, so bridge them (previously they stayed empty).
-      if (this.stdout !== undefined && forwarded.stdout !== undefined) forwarded.stdout.pipe(this.stdout)
-      if (this.stderr !== undefined && forwarded.stderr !== undefined) forwarded.stderr.pipe(this.stderr)
+      // run has its own streams, so bridge them and propagate errors cleanly.
+      if (this.stdout !== undefined && forwarded.stdout !== undefined) {
+        forwarded.stdout.on('error', (err) => { this.stdout?.destroy(err) })
+        forwarded.stdout.pipe(this.stdout)
+      }
+      if (this.stderr !== undefined && forwarded.stderr !== undefined) {
+        forwarded.stderr.on('error', (err) => { this.stderr?.destroy(err) })
+        forwarded.stderr.pipe(this.stderr)
+      }
       if (this.abort.signal.aborted) forwarded.terminate()
       return await forwarded.done
     }
 
-    return await this.emulate(state.alias, root)
+    const roots = confinedPaths.length > 0 ? confinedPaths : [root]
+    return await this.emulate(state.alias, roots)
   }
 
   /** Answer the invocation from the P1-D ladder and project rg's output shape. */
-  private async emulate(alias: string, root: string): Promise<SubprocessOutcome> {
+  private async emulate(alias: string, roots: readonly string[]): Promise<SubprocessOutcome> {
     const search = this.search(alias)
-    const target = { alias, root }
     if (this.invocation.mode === 'files') {
       const pattern = this.invocation.globs[0] ?? '**/*'
-      const result = await search.glob(target, pattern, this.abort.signal, { filesOnly: true })
-      this.writeStdout(result.hits.length === 0 ? '' : `${result.hits.join('\n')}\n`)
-      return { exitCode: result.hits.length === 0 ? 1 : 0, signal: null }
+      const allHits: string[] = []
+      const seen = new Set<string>()
+      for (const root of roots) {
+        const result = await search.glob({ alias, root }, pattern, this.abort.signal, { filesOnly: true })
+        for (const hit of result.hits) {
+          if (!seen.has(hit)) {
+            seen.add(hit)
+            allHits.push(hit)
+          }
+        }
+      }
+      this.writeStdout(allHits.length === 0 ? '' : `${allHits.join('\n')}\n`)
+      return { exitCode: allHits.length === 0 ? 1 : 0, signal: null }
     }
 
-    const result = await search.grep(target, this.invocation.pattern ?? '', { syntax: 'regex', signal: this.abort.signal })
     const include = this.invocation.globs[0]
     const records: string[] = []
-    for (const line of result.lines) {
-      const record = toMatchRecord(line)
-      if (record === undefined) continue
-      if (include !== undefined && !includeMatches(include, relativeToRoot(root, line))) continue
-      records.push(record)
+    for (const root of roots) {
+      const result = await search.grep({ alias, root }, this.invocation.pattern ?? '', { syntax: 'regex', signal: this.abort.signal })
+      for (const line of result.lines) {
+        const record = toMatchRecord(line)
+        if (record === undefined) continue
+        if (include !== undefined && !includeMatches(include, relativeToRoot(root, line))) continue
+        records.push(record)
+      }
     }
     this.writeStdout(records.length === 0 ? '' : `${records.join('\n')}\n`)
     return { exitCode: records.length === 0 ? 1 : 0, signal: null }

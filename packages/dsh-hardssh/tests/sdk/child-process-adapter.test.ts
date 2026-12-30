@@ -125,7 +125,7 @@ describe('childProcess adapter', () => {
     expect(child.signalCode).toBeNull()
   })
 
-  it('kill/terminate delegate to the subprocess handle once', async () => {
+  it('kill/terminate delegate to the subprocess handle and allow SIGKILL escalation after SIGTERM', async () => {
     const { runtime, spawned } = createFakeRuntime()
     const adapter = makeAdapter(runtime)
     const child = adapter.spawn('sleep', ['10']) as ChildProcessLike
@@ -133,12 +133,15 @@ describe('childProcess adapter', () => {
     expect(child.kill('SIGTERM')).toBe(true)
     expect(spawned[0]!.terminated).toBe(true)
     expect(child.killed).toBe(true)
+    // Repeated SIGTERM is a no-op, while SIGKILL escalation is permitted once.
+    expect(child.kill('SIGTERM')).toBe(false)
+    expect(child.kill('SIGKILL')).toBe(true)
     expect(child.kill('SIGKILL')).toBe(false)
 
     const closed = once(child, 'close')
-    spawned[0]!.finish(null, 'SIGTERM')
+    spawned[0]!.finish(null, 'SIGKILL')
     await closed
-    expect(child.signalCode).toBe('SIGTERM')
+    expect(child.signalCode).toBe('SIGKILL')
     expect(child.exitCode).toBeNull()
   })
 

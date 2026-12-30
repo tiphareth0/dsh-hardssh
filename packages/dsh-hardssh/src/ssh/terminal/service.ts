@@ -142,6 +142,10 @@ export class TerminalService {
     const { stream, teardown } = await this.openStandaloneChannel(alias, (client, callback) => {
       client.exec(command, callback)
     })
+    let dataListener: ExecSession['onData']
+    let errDataListener: ExecSession['onErrData']
+    const bufferedStdout: Buffer[] = []
+    const bufferedStderr: Buffer[] = []
     let exitListener: ExecSession['onExit']
     let exitRecord: { code: number | null; error?: string } | undefined
     let exitDelivered = false
@@ -165,6 +169,20 @@ export class TerminalService {
           stream.end()
         } catch { /* channel gone */ }
       },
+      get onData() { return dataListener },
+      set onData(listener) {
+        dataListener = listener
+        if (listener !== undefined && bufferedStdout.length > 0) {
+          for (const chunk of bufferedStdout.splice(0)) listener(chunk)
+        }
+      },
+      get onErrData() { return errDataListener },
+      set onErrData(listener) {
+        errDataListener = listener
+        if (listener !== undefined && bufferedStderr.length > 0) {
+          for (const chunk of bufferedStderr.splice(0)) listener(chunk)
+        }
+      },
       get onExit() { return exitListener },
       set onExit(listener) {
         exitListener = listener
@@ -179,8 +197,14 @@ export class TerminalService {
       pause: () => { try { stream.pause() } catch { /* channel gone */ } },
       resume: () => { try { stream.resume() } catch { /* channel gone */ } },
     }
-    stream.on('data', (chunk: Buffer) => { session.onData?.(chunk) })
-    stream.stderr.on('data', (chunk: Buffer) => { session.onErrData?.(chunk) })
+    stream.on('data', (chunk: Buffer) => {
+      if (dataListener !== undefined) dataListener(chunk)
+      else bufferedStdout.push(chunk)
+    })
+    stream.stderr.on('data', (chunk: Buffer) => {
+      if (errDataListener !== undefined) errDataListener(chunk)
+      else bufferedStderr.push(chunk)
+    })
     stream.on('close', (code: number | null) => { finish(code) })
     stream.on('error', (streamError: Error) => {
       finish(null, streamError instanceof Error ? streamError.message : String(streamError))

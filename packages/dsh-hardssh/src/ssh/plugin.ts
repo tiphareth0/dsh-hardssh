@@ -59,14 +59,15 @@ export interface SshCapabilityDeps {
   knownHosts?: import('./known-hosts.ts').KnownHostsStore
   /** Credential vault; absent → vault endpoints disabled. */
   vault?: import('./vault.ts').Vault
-  /** SSH-bound workspace record source (host-delete reference guard). The
-   *  legacy ledger in legacy mode, the generic WorkspaceCore-backed projection
-   *  store in the default generic mode. */
+  /** SSH-bound workspace record source (host-delete reference guard): the
+   *  WorkspaceLedger-backed projection store. */
   ledger?: import('../runtime/workspace-projection.ts').WorkspaceStoreView
   /** Compatibility/degradation registry served by `/api/dsh-ssh/health`. */
   health?: import('../runtime/health.ts').HardsshHealthRegistry
   /** Top-level plugin config fallback for the SSH surfaces (DSH 0.4+ SettingsForms). */
   config?: SshConfig
+  /** Optional host-change hook (e.g. Plane 1 exec-host bridge sync/invalidation). */
+  onHostChanged?: (alias: string) => void
 }
 
 /**
@@ -97,9 +98,12 @@ export function mountSshCapability(ctx: Context, deps: SshCapabilityDeps): void 
     vault: deps.vault,
     ledger: deps.ledger,
     health: deps.health,
-    // Host PATCH/DELETE also invalidates the per-alias environment cache so
-    // a re-pointed alias cannot keep serving the old host's env.
-    onHostInvalidated: (alias) => invalidateRemoteEnvironment(engine, alias),
+    // Host POST/PATCH/DELETE also invalidates the per-alias environment cache
+    // and notifies optional integrations (such as the Plane 1 exec-host bridge).
+    onHostInvalidated: (alias) => {
+      invalidateRemoteEnvironment(engine, alias)
+      deps.onHostChanged?.(alias)
+    },
   })
   ctx.inject(['webServer'], (scoped) => {
     // Tear down the terminal server (live PTYs, SSH shells, WebSocketServer)

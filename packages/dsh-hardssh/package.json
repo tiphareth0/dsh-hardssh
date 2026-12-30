@@ -43,10 +43,6 @@
       "types": "./lib/types/subprocess.d.ts",
       "default": "./lib/subprocess.js"
     },
-    "./workspace": {
-      "types": "./lib/types/workspace.d.ts",
-      "default": "./lib/workspace.js"
-    },
     "./runtime": {
       "types": "./lib/types/sdk/index.d.ts",
       "default": "./lib/sdk/index.js"
@@ -174,7 +170,10 @@
     "vitest": "catalog:"
   },
   "files": [
-    "lib/**/*.js",
+    "lib/*.js",
+    "lib/sdk/*.js",
+    "lib/mcp-bridge/*.js",
+    "lib/exec-host-bridge/*.js",
     "lib/types/**/*.d.ts",
     "src",
     "scripts/export-legacy-workspaces.mjs",
@@ -182,7 +181,7 @@
     "cordis.patch.yml",
     "README.md",
     "SKILLS.md",
-    "lib/**/*.js.map"
+    "lib/*.js.map"
   ],
   "license": "BSD-3-Clause"
 }

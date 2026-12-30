@@ -1,7 +1,7 @@
 /** Streaming upload (NDJSON progress) and download routes. */
 
 import { createReadStream } from 'node:fs'
-import { join, basename } from 'node:path'
+import { join, posix } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { pipeline } from 'node:stream/promises'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
@@ -34,7 +34,9 @@ export function sftpRoutes(ctx: SshRouteContext): WebRoute[] {
           return
         }
         // Validate alias/path before honouring Content-Length or buffering bytes.
-        if (store.find(alias) === undefined) {
+        // Check both store and engine (which merges live ~/.ssh/config) so
+        // ~/.ssh/config-only hosts can upload too.
+        if (store.find(alias) === undefined && engine.find(alias) === undefined) {
           writeJson(res, 404, { error: `unknown SSH host '${alias}'` })
           return
         }
@@ -157,7 +159,7 @@ export function sftpRoutes(ctx: SshRouteContext): WebRoute[] {
           res.writeHead(200, {
             'content-type': 'application/octet-stream',
             'content-length': String(outcome.bytes),
-            'content-disposition': `attachment; filename="${basename(remotePath).replace(/"/g, '')}"`,
+            'content-disposition': `attachment; filename="${posix.basename(remotePath).replace(/"/g, '')}"`,
             'referrer-policy': 'no-referrer',
           })
           await pipeline(createReadStream(tmp), res, { signal: request.signal })

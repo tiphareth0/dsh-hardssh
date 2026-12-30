@@ -17,11 +17,9 @@ import { Context } from '@deepseek-ai/cordis'
 import type { FileSystem } from '@deepseek-ai/dsh-fs'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { WorkspaceLedger } from '../src/runtime/workspace-ledger.ts'
-import { WorkspaceProviderRegistry } from '../src/runtime/workspace-registry.ts'
-import { DefaultWorkspaceCore, type WorkspaceCore } from '../src/runtime/workspace-core.ts'
+import { WorkspaceWorldPool } from '../src/runtime/world-pool.ts'
 import type { WorkspaceRecord } from '../src/runtime/workspace-model.ts'
 import { legacySshRecordToWorkspaceRecord } from '../src/runtime/workspace-migration.ts'
-import { createSshWorkspaceProvider } from '../src/runtime/ssh-workspace-provider.ts'
 import { WFS_NAMESPACE_MARKER, SwitchFileSystem } from '../src/switch/switch-fs.ts'
 import { SwitchSubprocessRuntime } from '../src/switch/switch-subprocess.ts'
 import { anchorWorldFor, genericFsWorldFor, genericFsWorldForNamespace } from '../src/fs.ts'
@@ -43,9 +41,7 @@ describe('generic startup (migration + initialize)', () => {
       id: 'reported', title: 'proj', alias: 'host', remoteRoot: '/srv/app', anchorPath: anchor, createdAt: '2025-01-01T00:00:00.000Z',
     } satisfies SshWorkspaceRecord]), 'utf8')
 
-    const providers = new WorkspaceProviderRegistry()
-    providers.register(createSshWorkspaceProvider(asSshEngine(new FakeEngine()), new Context()))
-    const core = new DefaultWorkspaceCore(new WorkspaceLedger(genericPath), providers)
+    const core = new WorkspaceWorldPool(new Context(), new WorkspaceLedger(genericPath), asSshEngine(new FakeEngine()))
     await bootstrapGenericWorkspaceCore(core, { legacyPath, genericPath, reportPath })
     expect(core.isReady()).toBe(true)
 
@@ -55,7 +51,7 @@ describe('generic startup (migration + initialize)', () => {
     expect(report.recordCount).toBe(1)
     expect(report.ids).toEqual(['reported'])
     expect(report.sourceDigest.length).toBeGreaterThan(0)
-    await core.closeAll()
+    await core.dispose()
   })
 
   it('migrates once, is idempotent on a second boot, and preserves ids/anchors', async () => {
@@ -69,21 +65,19 @@ describe('generic startup (migration + initialize)', () => {
     }
     writeFileSync(legacyPath, JSON.stringify([source]), 'utf8')
 
-    const providers = new WorkspaceProviderRegistry()
-    providers.register(createSshWorkspaceProvider(asSshEngine(new FakeEngine()), new Context()))
-    const core = new DefaultWorkspaceCore(new WorkspaceLedger(genericPath), providers)
+    const core = new WorkspaceWorldPool(new Context(), new WorkspaceLedger(genericPath), asSshEngine(new FakeEngine()))
     await bootstrapGenericWorkspaceCore(core, { legacyPath, genericPath })
     expect(core.isReady()).toBe(true)
-    const records = await core.list()
+    const records = await core.ledger.list()
     expect(records.map(record => record.id)).toEqual(['keep-me'])
     expect(records[0]!.anchor?.path).toBe(anchor)
 
-    const core2 = new DefaultWorkspaceCore(new WorkspaceLedger(genericPath), new WorkspaceProviderRegistry())
+    const core2 = new WorkspaceWorldPool(new Context(), new WorkspaceLedger(genericPath), asSshEngine(new FakeEngine()))
     await bootstrapGenericWorkspaceCore(core2, { legacyPath, genericPath })
     expect(core2.isReady()).toBe(true)
-    expect(await core2.list()).toHaveLength(1)
-    await core.closeAll()
-    await core2.closeAll()
+    expect(await core2.ledger.list()).toHaveLength(1)
+    await core.dispose()
+    await core2.dispose()
   })
 
   it('uses the migration report as a permanent cutover marker across generic CRUD and frozen-source drift', async () => {
@@ -99,15 +93,13 @@ describe('generic startup (migration + initialize)', () => {
     writeFileSync(legacyPath, JSON.stringify([source]), 'utf8')
 
     // First boot migrates and atomically publishes the durable marker.
-    const providers = new WorkspaceProviderRegistry()
-    providers.register(createSshWorkspaceProvider(asSshEngine(new FakeEngine()), new Context()))
-    const core = new DefaultWorkspaceCore(new WorkspaceLedger(genericPath), providers)
+    const core = new WorkspaceWorldPool(new Context(), new WorkspaceLedger(genericPath), asSshEngine(new FakeEngine()))
     await bootstrapGenericWorkspaceCore(core, { legacyPath, genericPath, reportPath })
     expect((JSON.parse(readFileSync(reportPath, 'utf8')) as { mode: string }).mode).toBe('generic')
 
     // Normal post-cutover CRUD must never be compared back to the frozen source.
-    await core.update('old-1', { title: 'renamed only in generic' })
-    await core.create({
+    await core.ledger.update('old-1', { title: 'renamed only in generic' })
+    await core.ledger.create({
       schemaVersion: 1,
       id: 'new-1',
       title: 'new',
@@ -115,31 +107,29 @@ describe('generic startup (migration + initialize)', () => {
       location: { kind: 'posix', root: '/srv/new' },
       anchor: { path: join(dir, 'ssh-anchor-new'), mode: 'managed' },
     })
-    await core.closeAll()
+    await core.dispose()
 
     // Even an unreadable changed legacy source is irrelevant after cutover:
     // the valid marker makes the boot skip the import entirely, so the
     // malformed source can neither abort startup nor be merged back in.
     writeFileSync(legacyPath, '{legacy changed and is now invalid', 'utf8')
-    const providers2 = new WorkspaceProviderRegistry()
-    providers2.register(createSshWorkspaceProvider(asSshEngine(new FakeEngine()), new Context()))
-    const core2 = new DefaultWorkspaceCore(new WorkspaceLedger(genericPath), providers2)
+    const core2 = new WorkspaceWorldPool(new Context(), new WorkspaceLedger(genericPath), asSshEngine(new FakeEngine()))
     // No rejection: a rejected boot here would mean the frozen source was read.
     await expect(bootstrapGenericWorkspaceCore(core2, { legacyPath, genericPath, reportPath })).resolves.toBeUndefined()
     expect(core2.isReady()).toBe(true)
-    expect((await core2.get('old-1'))?.title).toBe('renamed only in generic')
-    expect((await core2.list()).map(record => record.id).sort()).toEqual(['new-1', 'old-1'])
+    expect((await core2.ledger.get('old-1'))?.title).toBe('renamed only in generic')
+    expect((await core2.ledger.list()).map(record => record.id).sort()).toEqual(['new-1', 'old-1'])
 
     // Deleting the final generic SSH record stays deleted on every later boot;
     // the frozen source cannot resurrect it merely because the ledger is empty.
-    await core2.remove('old-1')
-    await core2.remove('new-1')
-    await core2.closeAll()
-    const core3 = new DefaultWorkspaceCore(new WorkspaceLedger(genericPath), new WorkspaceProviderRegistry())
+    await core2.ledger.remove('old-1')
+    await core2.ledger.remove('new-1')
+    await core2.dispose()
+    const core3 = new WorkspaceWorldPool(new Context(), new WorkspaceLedger(genericPath), asSshEngine(new FakeEngine()))
     await bootstrapGenericWorkspaceCore(core3, { legacyPath, genericPath, reportPath })
     expect(core3.isReady()).toBe(true)
-    expect(await core3.list()).toEqual([])
-    await core3.closeAll()
+    expect(await core3.ledger.list()).toEqual([])
+    await core3.dispose()
   })
 
   it('aborts a same-id conflict without touching the generic target', async () => {
@@ -156,9 +146,7 @@ describe('generic startup (migration + initialize)', () => {
     writeFileSync(genericPath, JSON.stringify([conflicting]), 'utf8')
     const before = readFileSync(genericPath, 'utf8')
 
-    const providers = new WorkspaceProviderRegistry()
-    providers.register(createSshWorkspaceProvider(asSshEngine(new FakeEngine()), new Context()))
-    const core = new DefaultWorkspaceCore(new WorkspaceLedger(genericPath), providers)
+    const core = new WorkspaceWorldPool(new Context(), new WorkspaceLedger(genericPath), asSshEngine(new FakeEngine()))
     await expect(bootstrapGenericWorkspaceCore(core, { legacyPath, genericPath })).rejects.toThrow("conflict for id 'same'")
     // Never guesses an overwrite; the file and readiness stay untouched.
     expect(readFileSync(genericPath, 'utf8')).toBe(before)
@@ -180,9 +168,8 @@ describe('generic startup (migration + initialize)', () => {
     mkdirSync(anchor, { recursive: true })
 
     const ctx = new Context()
-    const providers = new WorkspaceProviderRegistry()
-    providers.register(createSshWorkspaceProvider(asSshEngine(new FakeEngine()), ctx))
-    const core = new DefaultWorkspaceCore(new WorkspaceLedger(genericPath, sshAnchorRoot), providers)
+    const ledger = new WorkspaceLedger(genericPath, sshAnchorRoot)
+    const core = new WorkspaceWorldPool(ctx, ledger, asSshEngine(new FakeEngine()))
     const boot = bootstrapGenericWorkspaceCore(core, { legacyPath, genericPath })
     await expect(boot).resolves.toBeUndefined()
     expect(core.isReady()).toBe(true)
@@ -194,9 +181,9 @@ describe('generic startup (migration + initialize)', () => {
     // synthesised, and an absent ledger reads as an empty workspace set.
     expect(existsSync(genericPath)).toBe(false)
 
-    const store = new GenericWorkspaceStore(core, boot, sshAnchorRoot)
+    const store = new GenericWorkspaceStore(ledger, boot, sshAnchorRoot)
     await expect(store.list()).resolves.toEqual([])
-    await core.closeAll()
+    await core.dispose()
   })
 })
 
@@ -215,8 +202,8 @@ describe('GenericWorkspaceStore provider boundary', () => {
     const get = vi.fn(async () => localRecord)
     const update = vi.fn(async () => localRecord)
     const remove = vi.fn(async () => true)
-    const core = { get, update, remove } as unknown as WorkspaceCore
-    const store = new GenericWorkspaceStore(core, Promise.resolve(), 'C:\\anchors')
+    const ledger = { get, update, remove } as unknown as WorkspaceLedger
+    const store = new GenericWorkspaceStore(ledger, Promise.resolve(), 'C:\\anchors')
 
     await expect(store.rename(localRecord.id, 'must not change')).resolves.toBeUndefined()
     await expect(store.remove(localRecord.id)).resolves.toBe(false)
@@ -226,10 +213,9 @@ describe('GenericWorkspaceStore provider boundary', () => {
   })
 })
 
-/** Build a generic core over one ssh record + a fake engine (the shape the
- *  generic assembly produces after a successful migration + initialize). */
+/** Build a WorkspaceWorldPool over one ssh record + a fake engine. */
 async function makeGenericCore(dir: string, record: SshWorkspaceRecord): Promise<{
-  core: DefaultWorkspaceCore
+  core: WorkspaceWorldPool
   fake: FakeEngine
   ctx: Context
 }> {
@@ -237,15 +223,13 @@ async function makeGenericCore(dir: string, record: SshWorkspaceRecord): Promise
   writeFileSync(genericPath, JSON.stringify([legacySshRecordToWorkspaceRecord(record)]), 'utf8')
   const ctx = new Context()
   const fake = new FakeEngine()
-  const providers = new WorkspaceProviderRegistry()
-  providers.register(createSshWorkspaceProvider(asSshEngine(fake), ctx))
-  const core = new DefaultWorkspaceCore(new WorkspaceLedger(genericPath, dir), providers)
+  const core = new WorkspaceWorldPool(ctx, new WorkspaceLedger(genericPath, dir), asSshEngine(fake))
   await core.initialize()
   return { core, fake, ctx }
 }
 
 describe('generic fs/subprocess seams (fake engine)', () => {
-  it('routes the same cwd to the same connection for fs and subprocess', async () => {
+  it('routes the same cwd to the same world for fs and subprocess', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'generic-seam-'))
     const anchor = join(dir, 'ssh-anchor')
     mkdirSync(anchor, { recursive: true })
@@ -253,21 +237,19 @@ describe('generic fs/subprocess seams (fake engine)', () => {
       id: 'ws-1', title: 'proj', alias: 'host', remoteRoot: '/srv/app', anchorPath: anchor, createdAt: '2025-01-01T00:00:00.000Z',
     }
 
-    // Generic core + its own fake engine.
     const generic = await makeGenericCore(dir, record)
     generic.fake.seedFile('/srv/app/app.txt', 'hello remote')
-    const connection = generic.core.router.fromAnchor(anchor)
-    expect(connection?.workspaceId).toBe('ws-1')
+    const matched = generic.core.recordByAnchorSync(anchor)
+    expect(matched?.id).toBe('ws-1')
+    const sshWorld = generic.core.sshWorldForRecord(matched!)
 
-    // fs + subprocess for the SAME cwd resolve through the SAME connection:
-    // both come from core.router.fromAnchor, so they can never disagree.
     const fsWorld = genericFsWorldFor(generic.core, anchor, [dir])
     expect(fsWorld?.namespace).toBe(`${WFS_NAMESPACE_MARKER}ws-1/`)
     expect(fsWorld?.anchorPath).toBe(anchor)
     expect(fsWorld?.remoteRoot).toBe('/srv/app')
-    expect(fsWorld?.backend).toBe(connection?.get('workspace.fs'))
+    expect(fsWorld?.backend).toBe(sshWorld?.fs)
     const processRuntime = genericSubprocessFor(generic.core, anchor, [dir])
-    expect(processRuntime).toBe(connection?.get('workspace.process'))
+    expect(processRuntime).toBe(sshWorld?.subprocess)
     // Unbound cwds stay local (undefined) and never hit the connection.
     expect(genericFsWorldFor(generic.core, join(dir, 'unrelated'), [dir])).toBeUndefined()
     expect(genericSubprocessFor(generic.core, join(dir, 'unrelated'), [dir])).toBeUndefined()
@@ -312,7 +294,7 @@ describe('generic fs/subprocess seams (fake engine)', () => {
     for (const session of generic.fake.liveExec) session.signal('KILL')
     await (genericHandle as unknown as { waitForExit(): Promise<boolean> }).waitForExit()
 
-    await generic.core.closeAll()
+    await generic.core.dispose()
   })
 
   it('fails closed for a removed workspace instead of falling back to local', async () => {
@@ -329,20 +311,17 @@ describe('generic fs/subprocess seams (fake engine)', () => {
     expect(genericFsWorldFor(generic.core, anchor, [dir])?.remoteRoot).toBe('/srv/app')
     expect(genericFsWorldForNamespace(generic.core, namespace)?.remoteRoot).toBe('/srv/app')
 
-    // The router drops a removed workspace synchronously, so the same cwd and
-    // the stale target key resolve to NOTHING (never to the local backend).
-    await generic.core.remove('ws-1')
-    expect(generic.core.router.fromAnchor(anchor)).toBeUndefined()
+    // Removing a workspace drops it synchronously from the pool snapshot.
+    await generic.core.ledger.remove('ws-1')
+    expect(generic.core.recordByAnchorSync(anchor)).toBeUndefined()
     expect(genericFsWorldFor(generic.core, anchor, [dir])).toBeUndefined()
     expect(genericSubprocessFor(generic.core, anchor, [dir])).toBeUndefined()
     expect(genericFsWorldForNamespace(generic.core, namespace)).toBeUndefined()
 
-    // Deleting the anchor directory must not make the seam read anything local:
-    // the deployment facade owns that fail-closed rule.
     rmSync(anchor, { recursive: true, force: true })
     expect(genericFsWorldFor(generic.core, anchor, [dir])).toBeUndefined()
 
-    await generic.core.closeAll()
+    await generic.core.dispose()
   })
 
   it('encodes mixed-case workspace ids without lowercasing them in the namespace', async () => {
@@ -356,12 +335,10 @@ describe('generic fs/subprocess seams (fake engine)', () => {
 
     const world = genericFsWorldFor(generic.core, anchor, [dir])
     expect(world?.namespace).toBe('wfs://WsUpper123/')
-    // The exact encoded namespace resolves the same workspace ...
     expect(genericFsWorldForNamespace(generic.core, world!.namespace)?.remoteRoot).toBe('/srv/app')
-    // ... while a lowercased spelling is a different (unknown) workspace.
     expect(genericFsWorldForNamespace(generic.core, 'wfs://wsupper123/')).toBeUndefined()
 
-    await generic.core.closeAll()
+    await generic.core.dispose()
   })
 })
 
@@ -430,7 +407,7 @@ describe('anchor-window probes answer NOT FOUND (regression: a run aborted with 
     // The exact path from the reported failure must be among the probes stepped over.
     expect(probed).toContain(join(anchorRootDir, '.git'))
 
-    await generic.core.closeAll()
+    await generic.core.dispose()
   })
 })
 
@@ -494,15 +471,11 @@ describe('production-shaped anchor routing (D-01)', () => {
     await expect(facade.resolve('old.txt', { cwd: staleCwd })).rejects.toThrow(/no registered workspace owns it/)
     await expect(facade.lstat('old.txt', { cwd: staleCwd })).rejects.toThrow(/no registered workspace owns it/)
 
-    await generic.core.closeAll()
+    await generic.core.dispose()
   })
 })
 
 describe('cutover marker vs a missing ledger (P0-2)', () => {
-  /**
-   * Boot one migrated deployment: one legacy SSH record, a published marker and
-   * a committed generic ledger. Returns the paths and a live core.
-   */
   async function migrated(prefix: string) {
     const dir = mkdtempSync(join(tmpdir(), prefix))
     const legacyPath = join(dir, 'legacy.json')
@@ -514,37 +487,32 @@ describe('cutover marker vs a missing ledger (P0-2)', () => {
       id: 'survivor', title: 'proj', alias: 'host', remoteRoot: '/srv/app', anchorPath: anchor, createdAt: '2025-01-01T00:00:00.000Z',
     }
     writeFileSync(legacyPath, JSON.stringify([source]), 'utf8')
-    const providers = new WorkspaceProviderRegistry()
-    providers.register(createSshWorkspaceProvider(asSshEngine(new FakeEngine()), new Context()))
-    const core = new DefaultWorkspaceCore(new WorkspaceLedger(genericPath), providers)
+    const core = new WorkspaceWorldPool(new Context(), new WorkspaceLedger(genericPath), asSshEngine(new FakeEngine()))
     await bootstrapGenericWorkspaceCore(core, { legacyPath, genericPath, reportPath })
     return { dir, legacyPath, genericPath, reportPath, core }
   }
 
-  /** A fresh core over the same paths (no providers needed to observe the ledger). */
-  function reboot(genericPath: string): WorkspaceCore {
-    return new DefaultWorkspaceCore(new WorkspaceLedger(genericPath), new WorkspaceProviderRegistry())
+  function reboot(genericPath: string): WorkspaceWorldPool {
+    return new WorkspaceWorldPool(new Context(), new WorkspaceLedger(genericPath), asSshEngine(new FakeEngine()))
   }
 
   it('restores a deleted ledger from the rolling .last-good copy instead of serving an empty set', async () => {
     const { genericPath, legacyPath, reportPath, core } = await migrated('generic-missing-lastgood-')
-    expect((await core.list()).map(record => record.id)).toEqual(['survivor'])
-    await core.closeAll()
+    expect((await core.ledger.list()).map(record => record.id)).toEqual(['survivor'])
+    await core.dispose()
 
-    // Simulate a "cleanup" script removing the ledger: the marker survives and
-    // proves one workspace was committed, so boot must recover, not reset.
     rmSync(genericPath)
     const restored = reboot(genericPath)
     await expect(bootstrapGenericWorkspaceCore(restored, { legacyPath, genericPath, reportPath })).resolves.toBeUndefined()
     expect(restored.isReady()).toBe(true)
-    expect((await restored.list()).map(record => record.id)).toEqual(['survivor'])
+    expect((await restored.ledger.list()).map(record => record.id)).toEqual(['survivor'])
     expect(JSON.parse(readFileSync(genericPath, 'utf8'))).toHaveLength(1)
-    await restored.closeAll()
+    await restored.dispose()
   })
 
   it('recovers from the newest .backup- snapshot when the ledger and .last-good are both gone', async () => {
     const { genericPath, legacyPath, reportPath, core } = await migrated('generic-missing-backup-')
-    await core.closeAll()
+    await core.dispose()
     const backup = JSON.parse(readFileSync(genericPath, 'utf8')) as unknown[]
     rmSync(genericPath)
     rmSync(`${genericPath}.last-good`, { force: true })
@@ -552,31 +520,26 @@ describe('cutover marker vs a missing ledger (P0-2)', () => {
 
     const restored = reboot(genericPath)
     await bootstrapGenericWorkspaceCore(restored, { legacyPath, genericPath, reportPath })
-    expect((await restored.list()).map(record => record.id)).toEqual(['survivor'])
-    await restored.closeAll()
+    expect((await restored.ledger.list()).map(record => record.id)).toEqual(['survivor'])
+    await restored.dispose()
   })
 
   it('refuses to start when the ledger is gone and nothing can restore it', async () => {
     const { genericPath, legacyPath, reportPath, core } = await migrated('generic-missing-no-source-')
-    await core.closeAll()
+    await core.dispose()
     rmSync(genericPath)
     rmSync(`${genericPath}.last-good`, { force: true })
-    // The frozen legacy source is gone too: there is genuinely nothing to restore.
     rmSync(legacyPath)
 
     const boot = reboot(genericPath)
     await expect(bootstrapGenericWorkspaceCore(boot, { legacyPath, genericPath, reportPath }))
       .rejects.toThrow(/is absent although the cutover marker .* reports 1 workspace/u)
-    // Not ready => the fs/subprocess seams fail closed instead of running local.
     expect(boot.isReady()).toBe(false)
   })
 
   it('does NOT let an empty legacy source open the gate, and never downgrades the marker', async () => {
-    // Regression: recovery used to treat "a legacy file exists" as success
-    // without checking the result, and the re-import rewrote the marker with
-    // recordCount 0 — which permanently disarmed the gate it was meant to serve.
     const { genericPath, legacyPath, reportPath, core } = await migrated('generic-empty-legacy-')
-    await core.closeAll()
+    await core.dispose()
     rmSync(genericPath)
     rmSync(`${genericPath}.last-good`, { force: true })
     writeFileSync(legacyPath, '[]', 'utf8')
@@ -586,8 +549,6 @@ describe('cutover marker vs a missing ledger (P0-2)', () => {
     await expect(bootstrapGenericWorkspaceCore(boot, { legacyPath, genericPath, reportPath }))
       .rejects.toThrow(/legacy source is insufficient/u)
     expect(boot.isReady()).toBe(false)
-    // Nothing was "restored", and the marker still proves what existed so the
-    // next boot refuses again instead of silently starting empty.
     expect(existsSync(genericPath)).toBe(false)
     const markerAfter = JSON.parse(readFileSync(reportPath, 'utf8')) as { recordCount: number; ids: string[] }
     expect(markerAfter.recordCount).toBe(markerBefore.recordCount)
@@ -596,24 +557,22 @@ describe('cutover marker vs a missing ledger (P0-2)', () => {
 
   it('accepts a legacy source that actually holds every recorded workspace', async () => {
     const { genericPath, legacyPath, reportPath, core } = await migrated('generic-legacy-restore-')
-    const expected = (await core.list()).map(record => record.id)
-    await core.closeAll()
+    const expected = (await core.ledger.list()).map(record => record.id)
+    await core.dispose()
     rmSync(genericPath)
     rmSync(`${genericPath}.last-good`, { force: true })
-    // The legacy source is the original one (still holding the same record).
     const boot = reboot(genericPath)
     await bootstrapGenericWorkspaceCore(boot, { legacyPath, genericPath, reportPath })
-    expect((await boot.list()).map(record => record.id)).toEqual(expected)
-    await boot.closeAll()
+    expect((await boot.ledger.list()).map(record => record.id)).toEqual(expected)
+    await boot.dispose()
   })
 
   it('rejects a recovery candidate that would restore FEWER workspaces than the marker recorded', async () => {
     const { genericPath, legacyPath, reportPath, core } = await migrated('generic-partial-candidate-')
     const full = JSON.parse(readFileSync(genericPath, 'utf8')) as unknown[]
-    await core.closeAll()
+    await core.dispose()
     rmSync(genericPath)
     rmSync(legacyPath)
-    // A stale .last-good holding an empty set must not be accepted as success.
     writeFileSync(`${genericPath}.last-good`, JSON.stringify([]), 'utf8')
 
     const boot = reboot(genericPath)
@@ -625,15 +584,12 @@ describe('cutover marker vs a missing ledger (P0-2)', () => {
 
   it('recovers from .last-good when the ledger exists but is corrupt', async () => {
     const { genericPath, legacyPath, reportPath, core } = await migrated('generic-corrupt-ledger-')
-    await core.closeAll()
-    // Present but unparseable: previously this only failed the boot closed with
-    // no attempt to restore, because recovery keyed on file ABSENCE alone.
+    await core.dispose()
     writeFileSync(genericPath, '{ truncated', 'utf8')
 
     const boot = reboot(genericPath)
     await bootstrapGenericWorkspaceCore(boot, { legacyPath, genericPath, reportPath })
-    expect((await boot.list()).map(record => record.id)).toEqual(['survivor'])
-    // The recovery left durable, user-inspectable evidence beside the ledger.
+    expect((await boot.ledger.list()).map(record => record.id)).toEqual(['survivor'])
     const report = JSON.parse(readFileSync(join(genericPath, '..', 'recovery-report.json'), 'utf8')) as {
       source: string
       restoredRecordCount: number
@@ -642,7 +598,7 @@ describe('cutover marker vs a missing ledger (P0-2)', () => {
     expect(report.source).toBe('last-good')
     expect(report.restoredRecordCount).toBe(1)
     expect(report.markerRecordCount).toBe(1)
-    await boot.closeAll()
+    await boot.dispose()
   })
 
   it('fails closed on a corrupt ledger when the marker records workspaces and nothing can restore them', async () => {
@@ -668,7 +624,6 @@ describe('cutover marker vs a missing ledger (P0-2)', () => {
     await expect(bootstrapGenericWorkspaceCore(boot, { legacyPath, genericPath, reportPath }))
       .rejects.toThrow(/refusing to start with a reduced workspace set/u)
     expect(boot.isReady()).toBe(false)
-    // Corrupt bytes are kept aside; no half-written ledger is left in place.
     const corrupt = readdirSync(dir).filter(name => name.startsWith('index.json.corrupt-'))
     expect(corrupt).toHaveLength(1)
     expect(readFileSync(join(dir, corrupt[0]!), 'utf8')).toBe(before)
@@ -677,14 +632,14 @@ describe('cutover marker vs a missing ledger (P0-2)', () => {
 
   it('keeps an existing but EMPTY ledger authoritative (deleting every workspace is a real intent)', async () => {
     const { genericPath, legacyPath, reportPath, core } = await migrated('generic-deliberately-empty-')
-    await core.closeAll()
+    await core.dispose()
     writeFileSync(genericPath, '[]', 'utf8')
 
     const boot = reboot(genericPath)
     await expect(bootstrapGenericWorkspaceCore(boot, { legacyPath, genericPath, reportPath })).resolves.toBeUndefined()
     expect(boot.isReady()).toBe(true)
-    expect(await boot.list()).toEqual([])
-    await boot.closeAll()
+    expect(await boot.ledger.list()).toEqual([])
+    await boot.dispose()
   })
 
   it('treats a marker with zero records as a legitimately empty deployment', async () => {
@@ -707,7 +662,7 @@ describe('cutover marker vs a missing ledger (P0-2)', () => {
     const boot = reboot(genericPath)
     await expect(bootstrapGenericWorkspaceCore(boot, { legacyPath, genericPath, reportPath })).resolves.toBeUndefined()
     expect(boot.isReady()).toBe(true)
-    expect(await boot.list()).toEqual([])
-    await boot.closeAll()
+    expect(await boot.ledger.list()).toEqual([])
+    await boot.dispose()
   })
 })

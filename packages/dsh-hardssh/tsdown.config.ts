@@ -13,14 +13,12 @@
  */
 import { clientBundle } from './tsdown.client.ts'
 
-// Phase 6: the stable ./workspace public entry is a separate lib chunk (only
-// types re-exported from internal modules), so third-party plugins can import
-// it without pulling in the host-half index.js runtime.
+// Public entries: host, seams, SDK/runtime, MCP bridge, and exec-host bridge.
+// The legacy ./base and ./workspace barrels have been removed.
   export default clientBundle('@tiphareth/dsh-hardssh', [
     'src/index.ts',
     'src/fs.ts',
     'src/subprocess.ts',
-    'src/workspace.ts',
     'src/sdk/index.ts',
     'src/mcp-bridge/index.ts',
     'src/exec-host-bridge/index.ts',

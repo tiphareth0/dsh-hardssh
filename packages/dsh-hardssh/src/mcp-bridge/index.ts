@@ -4,6 +4,12 @@
  *
  * @module dsh-hardssh/mcp-bridge
  */
+export { exposeRemoteHttpMcp } from './http.ts'
+export type {
+  ExposedHttpMcpHandle,
+  RemoteHttpMcpOptions,
+} from './http.ts'
+
 export { createSshStdioTransport } from './transport.ts'
 export type {
   McpTransportLike,

@@ -23,14 +23,14 @@ constraint set around it.
 
 | Surface | Constraint | Where |
 |---|---|---|
-| HTTP REST (`/api/dsh-ssh/*`, `/api/dsh-hardssh/*`) | loopback peer **and** loopback `Host` header **and** same-origin (`Origin` / `Sec-Fetch-Site`) — a DNS-rebound page cannot reach it | `src/host-http.ts`, `src/routes.ts`, `src/ssh/routes.ts` (`guard()`) |
-| WebSocket terminal upgrade | the same loopback + same-origin check before `handleUpgrade` | `src/ssh/routes.ts` |
+| HTTP REST (`/api/dsh-ssh/*`, `/api/dsh-hardssh/*`) | loopback peer **and** loopback `Host` header **and** same-origin (`Origin` / `Sec-Fetch-Site`) — a DNS-rebound page cannot reach it | `src/host-http.ts`, `src/routes.ts`, `src/ssh/routes/common.ts` (`guard()`) |
+| WebSocket terminal upgrade | the same loopback + same-origin check before `handleUpgrade` | `src/ssh/routes/terminal-ws.ts` |
 | Host configuration | Plugin state is `~/.dsh/dsh-ssh.json`, written `0600` inside a `0700` directory. `~/.ssh/config` is a live **read-only** host source (`Host`/`HostName`/`Port`/`User`/`IdentityFile`/`ProxyJump`) and is never written back | `src/ssh/store.ts`, `src/ssh/ssh-config.ts` |
 | Credentials | **not persisted by default** (`secretStorage: none`): session memory only, reused for the lifetime of a pooled connection. Opt-in `vault` mode encrypts at rest with AES-256-GCM + scrypt (N=131072, r=8, p=1; per-entry nonce; min 8-char master password) in `~/.dsh/ssh-secrets/dsh-ssh-vault.json` (`0600` in a `0700` directory). Env auto-unlock is off unless `vaultAutoUnlock: env` is explicitly configured; the current and pre-relocation vault directories are denied to the fs seam even in a bound session | `src/ssh/vault.ts`, `src/fs.ts` (`deniedRoots`) |
 | Host identity | trust-on-first-use; a changed host key re-prompts | `src/ssh/…` |
 | Workspace-routed remote file operations | every workspace file operation is resolved and confined to that workspace's remote root; a symlink that escapes fails closed. Explicit SSH operations are different (next row) | `src/remote/remote-fs.ts` (`confine`) |
-| Explicit SSH operations | `ssh_exec` / `ssh_cluster` / the Web terminal run commands on the user-configured host; `ssh_upload` / `ssh_download` and their REST routes accept explicit absolute remote paths (upload parent dirs are created). These intentionally carry the configured remote account's authority and are **not** confined to a workspace root | `src/ssh/tools.ts`, `src/ssh/routes.ts`, `src/ssh/sftp/service.ts` |
-| Local workspace operations | confined to the local workspace root; shell spawns get the same root jail | `src/providers/local/provider.ts` (`assertInsideRoot`) |
+| Explicit SSH operations | `ssh_exec` / `ssh_cluster` / the Web terminal run commands on the user-configured host; `ssh_upload` / `ssh_download` and their REST routes accept explicit absolute remote paths (upload parent dirs are created). These intentionally carry the configured remote account's authority and are **not** confined to a workspace root | `src/ssh/tools.ts`, `src/ssh/routes/sftp.ts`, `src/ssh/sftp/service.ts` |
+| Local workspace operations | confined to the local workspace root via DSH's `SandboxedFileSystem` and `LocalSubprocessRuntime`; shell spawns keep the host's local policy | `src/switch/switch-fs.ts`, `src/switch/switch-subprocess.ts` |
 | Command policy (optional) | per-host deny/allow for command **names** and regexes, enforced at the tool layer and at the subprocess seam. Documented as a **guardrail, not a sandbox** | `src/ssh/command-policy.ts` |
 | Outbound network | only the SSH hosts the user configured — no telemetry, no third-party endpoint anywhere in `src/` | — |
 
@@ -69,10 +69,9 @@ The per-item list — every site the scanner matches, what it is, and who can re
 
 | Scanner finding | What the code actually is |
 |---|---|
-| `Shell command execution` — `src/base/capability.ts:53`, `src/ssh/capabilities/service.ts:174` | **Interface declarations** (`WorkspaceProcessRuntime.exec`, `RemoteCapabilityDeps.exec`). No implementation, no shell, no `child_process`. The rule matches the method name. |
-| `Shell command execution` — `src/ssh/engine.ts:298-300` | The SSH exec API: run one command on a **user-configured remote host** over the pooled connection, with a server-side budget so a timeout cannot orphan the remote process. Reached by the `ssh_exec` / `ssh_cluster` tools and by the loopback-only `/api/dsh-ssh/exec` route. |
-| `Shell command execution` — `src/providers/local/provider.ts:305` | Local workspace-process fallback for base-only consumers: `child_process.exec(command, { cwd })` **after** `assertInsideRoot`. The command string arrives from the in-process DSH subprocess seam (the agent's own shell tool), never from an HTTP request. |
-| `Child process module usage` — `src/providers/local/provider.ts:140/142` | Delegation to DSH's `LocalSubprocessRuntime`, cwd root-jailed first. `node:child_process` is imported in exactly one source file (the standalone fallback above). |
+| `Shell command execution` — `src/ssh/capabilities/service.ts` | **Interface declaration** (`RemoteCapabilityDeps.exec`). No implementation, no shell, no `child_process`. The rule matches the method name. |
+| `Shell command execution` — `src/ssh/engine.ts` | The SSH exec API: run one command on a **user-configured remote host** over the pooled connection, with a server-side budget so a timeout cannot orphan the remote process. Reached by the `ssh_exec` / `ssh_cluster` tools and by the loopback-only `/api/dsh-ssh/exec` route. |
+| `Child process module usage` — `src/sdk/child-process-adapter.ts` | **JSDoc comment only** describing the adapter shape. No `node:child_process` import (runtime or type-only) exists anywhere under `src/`; local commands delegate to DSH's `LocalSubprocessRuntime`, and remote commands run over SSH exec channels. |
 | `Reference to .ssh credentials` | UI hint strings now describe key paths generically, but `.ssh` references are also a real feature: read-only `~/.ssh/config` parsing and private-key reads during authentication. See section C of [SECURITY-SCAN-FINDINGS.md](./SECURITY-SCAN-FINDINGS.md) for the exact rules. |
 | `HTTP request to a raw IP address` — `tests/host-http.test.ts:69/91/95` | Assertions of the **loopback / DNS-rebinding guard itself**: they pin that a non-loopback peer, a foreign `Origin`, and a cross-site fetch are all refused. The literals are loopback addresses inside test fixtures. |
 
@@ -94,8 +93,7 @@ otherwise.
 - 命中的两处 `exec` 只是**接口声明**，没有实现、没有 shell；
 - `ssh/engine.ts` 的 `exec` 是 SSH 命令 API，HTTP 入口限本机回环 + 同源，WebSocket 终端升级同
   样先过这道闸；
-- 本地回退实现会先把 cwd 收敛到工作区根（`assertInsideRoot`），命令串来自进程内的 DSH
-  subprocess seam，不经 HTTP；
+- `src/` 下没有任何 `node:child_process` 导入（仅 `src/sdk/child-process-adapter.ts` 的注释中提及该模块名）；本地命令委托给 DSH 内置的 `LocalSubprocessRuntime`，远端命令经 SSH 通道执行；
 - `.ssh` 相关命中包含真实能力：`~/.ssh/config` 按需只读解析（从不写回）；私钥文件只在认证时读取——显式 `keyPath`/`IdentityFile` 必须存在且不会回退到默认密钥，仅“密钥认证且未显式指定 keyPath”的主机才会探测默认 `~/.ssh/id_*`，密码认证主机不触碰默认私钥；无口令且已有密码或 agent 可用时会跳过加密默认私钥，否则提示输入口令。密钥材料只在内存中用于握手，插件不写入、不复制、不记录日志；
 - 测试里的 `127.0.0.1` 是**回环守卫的断言**本身，正是防 DNS rebinding / 跨站请求的回归用例。
 

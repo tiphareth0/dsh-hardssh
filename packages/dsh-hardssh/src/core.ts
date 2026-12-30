@@ -1,7 +1,8 @@
 /**
  * The shared SSH operations core provided as `ctx.hardsshCore` by the main
- * plugin row. Workspace routing is owned exclusively by `ctx.workspaceCore`;
- * this service retains only the host store and shared SSH engine needed by
+ * plugin row. Workspace routing is owned by `WorkspaceLedger` + the internal
+ * `hardsshSeam` world pool and exposed through `ctx.workspaceRuntime`; this
+ * service retains only the host store and shared SSH engine needed by
  * SSH-specific integrations.
  */
 
@@ -19,7 +20,7 @@ export interface HostStoreView {
   summarize(entry: SshHostEntry): SshHostSummary
 }
 
-/** One process-wide SSH operations core. Workspace consumers use WorkspaceCore. */
+/** One process-wide SSH operations core. Workspace consumers use ctx.workspaceRuntime. */
 export interface HardsshCore {
   hosts: HostStoreView
   engine: SshEngine

@@ -458,6 +458,10 @@ export class Vault {
         key.fill(0)
         throw error
       }
+      if (this.lockEpoch !== epoch) {
+        key.fill(0)
+        throw new VaultLockedError()
+      }
       this.unlockedKey = key
       this.touch()
     })
@@ -556,7 +560,13 @@ export class Vault {
       // Fresh KDF + verifier under the new password.
       const salt = randomBytes(SALT_BYTES)
       const kdf: VaultKdfParams = { algorithm: 'scrypt', N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P, saltB64: salt.toString('base64') }
+      const epoch = this.lockEpoch
       const newKey = await this.deriveKey(newPassword, kdf)
+      if (this.lockEpoch !== epoch) {
+        newKey.fill(0)
+        for (const item of plaintexts) item.value = ''
+        throw new VaultLockedError()
+      }
       try {
         const box = this.encryptEntryBuffer(newKey, entryAad('host.password', 'vault-verify'), Buffer.from(VERIFIER_TEXT, 'utf8'))
         const secrets = plaintexts.map(({ purpose, alias, value }, index) => {

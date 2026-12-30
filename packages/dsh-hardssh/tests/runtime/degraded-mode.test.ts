@@ -63,7 +63,7 @@ describe('degraded mode without a workspace core', () => {
     await vi.waitFor(() => expect(registry.snapshot().features.fsRouting.state).toBe('degraded'))
     const health = registry.snapshot()
     expect(health.features.fsRouting.state).toBe('degraded')
-    expect(health.features.fsRouting.reason).toMatch(/workspaceCore/)
+    expect(health.features.fsRouting.reason).toMatch(/workspace runtime/)
   })
 
   it('fails closed for the managed anchor window instead of touching the client filesystem', async () => {
@@ -127,7 +127,7 @@ describe('workspaceCore readiness health', () => {
       isReady: () => ready,
       whenReady: () => pending,
     }
-    ctx.provide('workspaceCore', core as never)
+    ctx.provide('hardsshSeam', core as never)
 
     await vi.waitFor(() => {
       expect(registry.snapshot().features.fsRouting.state).toBe('degraded')
@@ -148,7 +148,7 @@ describe('workspaceCore readiness health', () => {
     const registry = mountHardsshHealth(ctx)
     applyFs(ctx)
     applySubprocess(ctx)
-    ctx.provide('workspaceCore', {
+    ctx.provide('hardsshSeam', {
       isReady: () => false,
       whenReady: () => Promise.reject(new Error('ledger corrupt')),
     } as never)

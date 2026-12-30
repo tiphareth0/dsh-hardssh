@@ -90,6 +90,7 @@ class AdaptedChildProcess extends EventEmitter implements ChildProcessLike {
   killed = false
   lastError: Error | undefined
   private closed = false
+  private forceKilled = false
   private failureEmitted = false
   private ownsStdin = false
 
@@ -160,12 +161,34 @@ class AdaptedChildProcess extends EventEmitter implements ChildProcessLike {
     this.closed = true
     this.exitCode = outcome.code
     this.signalCode = outcome.signal
-    this.stdout.end()
-    this.stderr.end()
     if (this.ownsStdin) this.stdin.end()
     this.emit('exit', this.exitCode, this.signalCode)
-    // Node emits 'close' after 'exit', once stdio has been flushed.
-    setImmediate(() => { this.emit('close', this.exitCode, this.signalCode) })
+    // Wait for piped stdout/stderr sources to finish flushing into PassThrough
+    // before closing; calling stdout.end() immediately races async pipe chunks.
+    const waitPipe = (source: Readable | undefined, sink: PassThrough): Promise<void> => {
+      if (source === undefined || source.readableEnded || source.destroyed) {
+        if (!sink.writableEnded) sink.end()
+        return Promise.resolve()
+      }
+      return new Promise<void>((resolve) => {
+        const done = (): void => {
+          source.off('end', done)
+          source.off('close', done)
+          source.off('error', done)
+          if (!sink.writableEnded) sink.end()
+          resolve()
+        }
+        source.once('end', done)
+        source.once('close', done)
+        source.once('error', done)
+      })
+    }
+    void Promise.all([
+      waitPipe(this.handle?.stdout, this.stdout),
+      waitPipe(this.handle?.stderr, this.stderr),
+    ]).then(() => {
+      setImmediate(() => { this.emit('close', this.exitCode, this.signalCode) })
+    })
   }
 
   private reportError(error: unknown): void {
@@ -178,8 +201,15 @@ class AdaptedChildProcess extends EventEmitter implements ChildProcessLike {
     if (this.listenerCount('error') > 0) this.emit('error', failure)
   }
 
-  kill(_signal?: NodeJS.Signals | string): boolean {
-    if (this.closed || this.killed) return false
+  kill(signal?: NodeJS.Signals | string): boolean {
+    if (this.closed) return false
+    const isForce = signal === 'SIGKILL' || signal === 'KILL'
+    if (isForce) {
+      if (this.forceKilled) return false
+      this.forceKilled = true
+    } else if (this.killed) {
+      return false
+    }
     this.killed = true
     try {
       this.handle?.terminate()
@@ -275,10 +305,16 @@ function createExecFile(
       reject(error)
     }
     const onAbort = (): void => {
-      const reason = abortReason(options.signal as AbortSignal)
-      const error = Object.assign(reason, { killed: child.killed, ...makeOutput() })
-      fail(error)
       child.kill()
+      const reason = abortReason(options.signal as AbortSignal)
+      // Wrap rather than mutating caller-owned signal.reason in-place.
+      const error = Object.assign(new Error(reason.message, { cause: reason }), {
+        name: reason.name || 'AbortError',
+        code: (reason as { code?: string }).code ?? 'ABORT_ERR',
+        killed: child.killed,
+        ...makeOutput(),
+      })
+      fail(error)
     }
 
     child.stdout.on('data', (chunk: Buffer | string) => {

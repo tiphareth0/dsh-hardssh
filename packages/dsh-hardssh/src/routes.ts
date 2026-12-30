@@ -142,8 +142,8 @@ export interface WorkspaceRoutesDeps {
   /** Read-only host surface (list only; the SSH routes own the write path). */
   hosts: import('./core.ts').HostStoreView
   engine: SshEngine
-  /** SSH-workspace record source: the generic WorkspaceCore-backed
-   *  projection store (the only runtime). */
+  /** SSH-workspace record source: the WorkspaceLedger-backed projection
+   *  store (the only runtime). */
   workspaces: WorkspaceStoreView
   /** Register the anchor dir as a HOST workspace (sidebar visibility); returns its id. */
   registerHostWorkspace?: (anchorPath: string, title: string) => Promise<string | undefined>

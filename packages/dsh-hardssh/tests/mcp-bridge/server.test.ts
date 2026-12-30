@@ -284,7 +284,7 @@ describe('McpBridgeServer', () => {
     await waitJson(client, message => message.type === 'ready')
     expect(fake.calls).toEqual([{
       alias: 'prod',
-      command: "cd -- '/srv/app' && exec env 'FOO=bar' 'GREETING=a b' 'node' 'mcp-server.js' '--stdio'",
+      command: "cd -- '/srv/app' && exec env 'FOO=bar' 'GREETING=a b' -- 'node' 'mcp-server.js' '--stdio'",
     }])
     const session = fake.sessions[0]!
     const input: Buffer[] = []

@@ -14,7 +14,7 @@ command execution in that session run **transparently on the remote host** — y
 the agent work exactly as if it were local — plus a complete SSH operations panel
 (terminal, transfers, tunnels, commands).
 
-<!-- TODO(human): replace with redacted 0.4.0 UI screenshots (the old image/SSH工作区预览.png and image/SSH工作区管理.png contain a real alias / old UI and their references were removed). -->
+<!-- TODO(human): replace with redacted 0.4.0 UI screenshots (the old screenshots contained a real alias / old UI and were removed from the repository). -->
 
 ## Why this plugin
 
@@ -45,24 +45,21 @@ budgets, and for hosts where no regex engine is available. Likewise `pwsh` /
 I/O and command execution (`read` / `write` / `edit` / `bash`) go through the replaced
 seams and **do** take effect on the server.
 
-### 2. One generic base, adaptable to every plugin
+### 2. One generic base: single ledger + shared world pool
 
-Workspace capability is not welded to SSH. Underneath sits a platform-neutral base:
+Workspace capability is not welded to SSH. The current implementation is:
 
 ```
-WorkspaceRecord / WorkspaceProvider / WorkspaceConnection / capabilities
-              +  WorkspaceRegistry / WorkspaceLedger / WorkspaceRouter / switch facades
+WorkspaceLedger (single persisted ledger)
+              + WorkspaceWorldPool (internal SSH fs/subprocess/search world cache)
+              + ctx.workspaceRuntime (public WorkspaceRuntimeService / WorkspaceTarget)
+              + ctx.fs / ctx.subprocess (switch facades)
 ```
 
-- **SSH is just one provider** (provider id `ssh`); `local` is another. The same base
-  can host `docker` / `wsl` / cloud devboxes / remote containers — with **no changes
-  to the plugins, tools or UI above it**.
-- **A single runtime**: no second assembly, no dual local/remote ledger, no runtime
-  mode switch. Seam routing, workspace CRUD, the `remote_*` tools and the host-delete
-  guard all read the same ledger.
-- **Capability-based degradation**: a provider implements only what it supports
-  (`workspace.fs` / `workspace.process` / `workspace.search`); consumers that cannot
-  `get()` a capability degrade gracefully.
+- **SSH is the built-in remote backend**. Local workspaces are not persisted as remote records; a local `WorkspaceTarget` wraps the host's `SandboxedFileSystem` / `LocalSubprocessRuntime`.
+- **One runtime**: seam routing, workspace CRUD, the `remote_*` tools, the host-delete guard, and `ctx.workspaceRuntime` all share the same ledger and world pool.
+- **Public SDK**: third-party plugins use `WorkspaceRuntimeService` / `WorkspaceTarget` / `WorkspaceEntry` from `@tiphareth/dsh-hardssh/runtime`. The old `./workspace`, `./base`, `ctx.workspaceCore`, and `WorkspaceProvider` APIs are removed. Custom backends can register a `RuntimeBackend` through `registerBackend()`.
+- **Migration note**: downstream plugins still using `ctx.workspaceCore` / `@tiphareth/dsh-hardssh/workspace` (such as `dsh-workbench`) must migrate to `ctx.workspaceRuntime` / `@tiphareth/dsh-hardssh/runtime`.
 
 ### 3. A few interface swaps for the rare plugin — with an agent-ready manual
 
@@ -73,9 +70,9 @@ touch-points for their generic-base equivalents:
 | What the plugin has today | Replace with |
 |---|---|
 | direct `node:fs` / `node:child_process` | `ctx.fs` (DSH FileSystem) / `ctx.subprocess` (SubprocessRuntime) |
-| its own path→remote map or "remote mode" flag | `ctx.workspaceCore.findByAnchor()` / `openByAnchor()` |
-| its own workspace handle type | `WorkspaceCore` / `WorkspaceConnection` / `WorkspaceRecord` (`@tiphareth/dsh-hardssh/workspace`) |
-| its own file/process capability contract | `connection.get('workspace.fs' \| 'workspace.process' \| 'workspace.search')` |
+| its own path→remote map or "remote mode" flag | `ctx.workspaceRuntime.matchAnchor()` / `resolveTarget()` |
+| its own workspace handle type | `WorkspaceRuntimeService` / `WorkspaceTarget` / `WorkspaceEntry` (`@tiphareth/dsh-hardssh/runtime`) |
+| its own fs/process adapters | `target.fsPromises()` / `target.childProcess()` / `target.transfer.stageToLocalTemp()` / `target.network.forwardPort()` |
 | its own client-side local/remote global switch | `ctx.sessions.list` (`current` + `byId[id].cwd`) + longest-anchor match over the workspace snapshot |
 
 **Point an agent at [packages/dsh-hardssh/SKILLS.md](./packages/dsh-hardssh/SKILLS.md) and it
@@ -117,7 +114,7 @@ workspace**; there is no host dropdown:
 - clicking **Connect** shows a **connecting indicator** on the workspace badge; a wrong
   password / rejected auth / dropped connection **immediately re-opens the password
   dialog with the concrete SSH reason** (not a generic failure);
-- strict remote path confinement: the provider owns root confinement, `..` is
+- strict remote path confinement: `WorkspaceTarget.fs` owns root confinement, `..` is
   rejected in relative paths, symlink escapes fail closed;
 - **optional per-host command guard**: configure a set of "forbidden commands" for one
   host and the agent's attempt is refused with your own message (e.g. "this is a login
@@ -239,7 +236,7 @@ npm package page: https://www.npmjs.com/package/@tiphareth/dsh-hardssh
 - **Optional integrations** (`settings` / `systemPrompt` / `webServer` / client slots) degrade instead of failing: the plugin loads and only the corresponding surface is missing.
 - **Visible state**: `GET /api/dsh-ssh/health` reports `ready/degraded/failed` per surface (SSH tools, workspace runtime, file routing, command routing); the workspace panel shows a banner explaining any non-ready surface.
 - **A failing seam cannot take down the host**: if the workspace runtime fails to initialize, the replacement rows still mount the local backend (local I/O and commands keep working), the managed anchor window stays fail-closed, and the `ssh_*` capability survives on its own.
-- **Remote path canonicalization needs no GNU tools**: `workspace.fs` path resolution now uses the protocol-level SFTP `realpath` (a missing leaf is resolved through its nearest existing ancestor with the suffix re-appended) instead of running `realpath -mz … | base64 -w0`, so a BSD/macOS or BusyBox host no longer breaks every path resolution just for lacking GNU `realpath -m/-z`.
+- **Remote path canonicalization needs no GNU tools**: remote `SshFileSystem` path resolution uses the protocol-level SFTP `realpath` (a missing leaf is resolved through its nearest existing ancestor with the suffix re-appended) instead of running `realpath -mz … | base64 -w0`, so a BSD/macOS or BusyBox host no longer breaks every path resolution just for lacking GNU `realpath -m/-z`.
 - **Remote search picks its rung from a probed capability report**: once per connection generation the plugin asks the host what it can actually do (`rg`, `find -printf`/`-mmin`, `grep -Z`/`--exclude-dir`, `mktemp` — never inferred from `uname`). Content search runs `rg` → POSIX `grep` → an **SFTP walk**, filename/glob search runs POSIX `find` → the same SFTP walk. The SFTP rung runs no remote command at all, carries depth/hit/byte budgets, and skips `.git`, `node_modules` and symlinked directories. `remote_search` accepts `syntax="fixed"` (default) or `"regex"`; regex needs ripgrep or GNU grep on the host and fails loudly otherwise.
 
 ## Quick start
@@ -361,9 +358,7 @@ tool itself.
 - Host-key trust: `~/.dsh/ssh-known-hosts.json`
 - `vault` mode ciphertext: `~/.dsh/ssh-secrets/dsh-ssh-vault.json` (inside `~/.dsh`,
   but denied to the fs seam on every dispatch path)
-- Terminal diagnostic log: `~/.dsh/dsh-hardssh-terminal.log` (per sidebar-terminal spawn:
-  `cwd`, argv before/after sanitizing, and whether it routed local or remote; nothing else
-  — no environment variables, no credentials)
+- Terminal diagnostic log (opt-in, disabled by default): set `DSH_HARDSSH_DEBUG_TERMINAL=1` to write `~/.dsh/dsh-hardssh-terminal.log` (per sidebar-terminal spawn: `cwd`, argv before/after sanitizing, and whether it routed local or remote; nothing else — no environment variables, no credentials)
 
 These files are written with owner-only permissions (0600 / 0700).
 
@@ -390,12 +385,13 @@ win over the file (the GUI overlay layer; the planned migration reverses this).
 yet and are reported as skipped.
 
 **Why am I still asked for a password when I have a key? / the first connect reported
-`remote exit code null`** — the order is fixed at **key → agent → password**: a missing
-explicit `IdentityFile` falls back to `~/.ssh/id_ed25519` / `id_ecdsa` / `id_rsa`, then
-the agent; only when all are rejected and the server allows it is a password asked.
-Since `0.2.7` a channel hiccup on the first connect is retried once on a fresh channel,
-and the failure is reported as timeout / channel closed early / non-zero exit code
-instead of a bare `remote exit code null`.
+`remote exit code null`** — the order is fixed at **key → agent → password**: an explicit
+`keyPath` / `IdentityFile` that does not exist fails loudly (never silently falling back
+to another key); only when no explicit key path is configured does the plugin probe
+`~/.ssh/id_ed25519` / `id_ecdsa` / `id_rsa` / `id_dsa`, then the agent; only when all are
+rejected and the server allows it is a password asked. Since `0.2.7` a channel hiccup on
+the first connect is retried once on a fresh channel, and the failure is reported as
+timeout / channel closed early / non-zero exit code instead of a bare `remote exit code null`.
 
 **On the Desktop app, clicking an SSH-workspace session never asks me to log in** — dsh
 0.2.0 removed `current` from the client session list (client sessions became
@@ -466,9 +462,9 @@ controller a config entry in the profile's `cordis.patch.yml`:
 > (`pwsh` / `powershell` / `cmd`) it falls back to `Program Files\PowerShell\7\pwsh.exe` →
 > `System32\WindowsPowerShell\v1.0\powershell.exe` → `ComSpec`. A bare `pwsh` therefore
 > works, and the "absolute path required / the package directory carries a version" trap
-> only exists on `0.2.7` and earlier. When debugging a terminal, check
-> `~/.dsh/dsh-hardssh-terminal.log` (per spawn: `cwd`, argv before/after sanitizing, and
-> the chosen world).
+> only exists on `0.2.7` and earlier. When debugging a terminal, set
+> `DSH_HARDSSH_DEBUG_TERMINAL=1` to enable `~/.dsh/dsh-hardssh-terminal.log` (off by
+> default; per spawn: `cwd`, argv before/after sanitizing, and the chosen world).
 
 **Prompted to enter a password / "credential required"** — passwords are never saved
 by default: connect and remote browse ask once, and the secret then stays in memory

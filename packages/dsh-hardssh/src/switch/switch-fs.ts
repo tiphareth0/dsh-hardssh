@@ -36,7 +36,7 @@ import type {
 import type { PatchHunk } from '@deepseek-ai/dsh-fs-patch'
 import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import type { Context } from '@deepseek-ai/cordis'
-import { translateAnchorPath } from './anchor-path.ts'
+import { translateAnchorPath } from '../shared/path-utils.ts'
 import { isPathUnder } from '../shared/path-utils.ts'
 import { currentAmbientWorkspaceId } from '../runtime/call-context.ts'
 
@@ -156,7 +156,7 @@ export class SwitchFileSystem extends FileSystem {
     }
     if (key.startsWith(REMOTE_PREFIX)) {
       const end = key.indexOf(':', REMOTE_PREFIX.length)
-      if (end > 0) {
+      if (end > REMOTE_PREFIX.length) {
         const namespace = key.slice(0, end + 1)
         const world = this.deps.worldForNamespace(namespace)
         if (world !== undefined) return { rawKey: key.slice(namespace.length), world }
@@ -246,9 +246,9 @@ export class SwitchFileSystem extends FileSystem {
     if (pathWorld.namespace !== '' && pathWorld.anchorPath !== undefined && pathWorld.remoteRoot !== undefined) {
       return pathWorld
     }
-    // Ambient binding: an unqualified POSIX remote path inside a bound tool
-    // execution (no cwd passed) routes to the ambient workspace, never local.
-    if (cwd === undefined && path.startsWith('/') && !/^[a-zA-Z]:/.test(path)
+    // Ambient binding: an unqualified POSIX or relative path inside a bound
+    // tool execution (no cwd passed) routes to the ambient workspace, never local.
+    if (cwd === undefined && !/^[a-zA-Z]:/.test(path) && !path.startsWith('\\\\')
       && belongsToRemoteWorld(path, this.deps)) {
       const ambientId = currentAmbientWorkspaceId()
       const ambient = ambientId === undefined ? undefined : this.deps.worldForWorkspace?.(ambientId)

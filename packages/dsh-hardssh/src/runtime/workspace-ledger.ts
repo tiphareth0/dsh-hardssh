@@ -6,9 +6,20 @@
 import { randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { copyFile, mkdir, readFile, rename as renameFile, rm, writeFile } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { isPathUnderAnchor, normalizeAnchorPath } from '../shared/path-utils.ts'
 import type { WorkspaceCreateInput, WorkspaceRecord, WorkspaceUpdate } from './workspace-model.ts'
+
+/** Default generic workspace ledger path (`~/.dsh/workspaces/index.v1.json`). */
+export function genericLedgerPath(): string {
+  return join(homedir(), '.dsh', 'workspaces', 'index.v1.json')
+}
+
+/** Default managed anchor root (`~/.dsh/workspaces/anchors`). */
+export function genericAnchorRoot(): string {
+  return join(homedir(), '.dsh', 'workspaces', 'anchors')
+}
 
 /** One committed ledger snapshot. */
 export interface LedgerSnapshot {
@@ -33,9 +44,8 @@ type LedgerChangeWithoutRevision =
   | { type: 'removed'; record: WorkspaceRecord }
   | { type: 'replaced'; before: WorkspaceRecord[]; records: WorkspaceRecord[] }
 
-/** Normalize an anchor for comparison (Windows case-insensitive; POSIX not).
- *  Re-exported from `./anchor-path.ts` so the host and browser halves share one
- *  rule while this module keeps its historical surface. */
+/** Normalize an anchor for comparison (Windows case-insensitive; POSIX not),
+ *  shared with the browser half through `src/shared/path-utils.ts`. */
 export { isPathUnderAnchor, normalizeAnchorPath }
 
 /** Options for one atomic whole-ledger replacement. */
@@ -360,8 +370,8 @@ function isAnchor(value: unknown): boolean {
     && (value.mode === 'managed' || value.mode === 'existing'))
 }
 
-/** typeof object also accepts arrays and prototypes, so isRecord needs this stricter object check. */
-function isPlainObject(value: unknown): value is Record<string, unknown> {
+/** Strict plain-object check (rejects arrays and non-plain prototypes). */
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
   const prototype = Object.getPrototypeOf(value) as unknown
   return prototype === Object.prototype || prototype === null
@@ -376,7 +386,7 @@ function isJsonValue(value: unknown): boolean {
   return Object.values(value).every(isJsonValue)
 }
 
-function safeRealpathSync(path: string): string | undefined {
+export function safeRealpathSync(path: string): string | undefined {
   try { return realpathSync(path) } catch { return undefined }
 }
 
@@ -398,7 +408,7 @@ function cloneChange(change: LedgerChange): LedgerChange {
   }
 }
 
-/** Error.message cannot reliably identify ENOENT, so strict loading checks Node's machine-readable code. */
-function isNodeErrorCode(error: unknown, code: string): boolean {
+/** Strict machine-code check for Node errno errors (e.g. ENOENT). */
+export function isNodeErrorCode(error: unknown, code: string): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && (error as { code?: unknown }).code === code
 }

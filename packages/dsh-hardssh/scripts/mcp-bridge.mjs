@@ -139,6 +139,7 @@ export function runBridge(options, descriptor) {
     let remoteReportedError = false
     let stdinEnded = false
     let forceCloseTimer
+    let stdinEndTimer
     const ws = new WebSocket(descriptor.url, {
       headers: { Authorization: `Bearer ${descriptor.token}` },
     })
@@ -157,6 +158,10 @@ export function runBridge(options, descriptor) {
     const finish = (code) => {
       if (settled) return
       settled = true
+      if (stdinEndTimer !== undefined) {
+        clearTimeout(stdinEndTimer)
+        stdinEndTimer = undefined
+      }
       if (Number.isInteger(code)) exitCode = code
       cleanupStdin()
       process.off('SIGINT', onSigint)
@@ -194,9 +199,17 @@ export function runBridge(options, descriptor) {
     }
 
     function onStdinEnd() {
-      // An MCP client's stdin closing means the session is over.
+      // Half-close remote stdin so the MCP server can flush any in-flight
+      // responses before exiting cleanly. If the remote process ignores EOF,
+      // escalate to close after a short grace period so the CLI never hangs.
       stdinEnded = true
-      sent({ type: 'close' })
+      sent({ type: 'stdin-end' })
+      stdinEndTimer = setTimeout(() => {
+        if (settled || remoteExited) return
+        sent({ type: 'close' })
+        finish(0)
+      }, 1500)
+      stdinEndTimer.unref?.()
     }
 
     const onSigint = () => { sent({ type: 'close' }); finish(130) }

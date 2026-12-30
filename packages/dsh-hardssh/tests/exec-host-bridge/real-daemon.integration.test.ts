@@ -17,7 +17,7 @@ import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
 import { loadExecHostDaemon } from '../../src/exec-host-bridge/daemon-loader.ts'
-import { createExecHostTransport, type ExecHostExecSessionLike, type ExecHostSshEngine } from '../../src/exec-host-bridge/transport.ts'
+import { buildDaemonLaunchCommand, createExecHostTransport, type ExecHostExecSessionLike, type ExecHostSshEngine } from '../../src/exec-host-bridge/transport.ts'
 
 describe('real official exec-host daemon integration', () => {
   it('loads the official daemon, runs ExecHostFiles over our transport, and rejects when Node is too old', async () => {
@@ -48,6 +48,7 @@ describe('real official exec-host daemon integration', () => {
     let childClosed = false
     let childExit: Promise<void> | undefined
     const session = (command: string): ExecHostExecSessionLike => {
+      expect(command).toBe(buildDaemonLaunchCommand('node', '/tmp/exec-host-daemon.mjs', loaded.digest))
       expect(command).toContain('/tmp/exec-host-daemon.mjs')
       const child = spawn(process.execPath, [daemonFile, 'serve', '--stdio'], {
         cwd: dir,

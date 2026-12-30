@@ -100,7 +100,7 @@ export class SftpOperations extends SftpChannelPool {
       if (!existsSync(dirname(local))) mkdirSync(dirname(local), { recursive: true })
       await this.fastGet(sftp, remotePath, local, stats.size, onProgress)
       return { bytes: statSync(local).size }
-    }, { signal })
+    }, readAccess(signal))
   }
 
   /** List a remote directory (file browser). */
@@ -427,7 +427,7 @@ export class SftpOperations extends SftpChannelPool {
       } finally {
         this.leave(entry)
       }
-    }, { signal })
+    }, readAccess(signal))
   }
 
   /** Write one remote file from memory (parents are created). */

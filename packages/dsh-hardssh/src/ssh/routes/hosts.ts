@@ -32,6 +32,7 @@ export function hostsRoutes(ctx: SshRouteContext): WebRoute[] {
           }
           try {
             const entry = await store.create(body as unknown as HostPayload)
+            deps.onHostInvalidated?.(entry.alias)
             writeJson(res, 201, { host: store.summarize(entry) })
           } catch (error) {
             writeJson(res, 400, { error: safeMessage(error) })

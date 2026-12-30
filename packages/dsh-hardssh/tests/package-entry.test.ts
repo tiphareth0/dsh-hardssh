@@ -27,10 +27,12 @@ describe('public package entries', () => {
     expect(config).not.toContain("'src/base/index.ts'")
   })
 
-  it('keeps the types-only ./workspace entry and the node/client entries', () => {
+  it('keeps the node, seam, and client entries and removed the retired ./workspace barrel', () => {
     const exports = manifest().exports
-    expect(exports['./workspace']?.default).toBe('./lib/workspace.js')
+    expect(exports['./workspace']).toBeUndefined()
     expect(exports['.']?.default).toBe('./lib/index.js')
+    expect(exports['./fs']?.default).toBe('./lib/fs.js')
+    expect(exports['./subprocess']?.default).toBe('./lib/subprocess.js')
     expect(exports['./client']?.default).toBe('./lib/client.js')
   })
 

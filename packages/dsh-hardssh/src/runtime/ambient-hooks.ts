@@ -40,7 +40,9 @@ export function mountAmbientWorkspaceHooks(ctx: Context, workspaces: AmbientWork
     return record === undefined ? next() : runWithWorkspace(record.id, next as () => unknown)
   }
   try {
-    const dispose = hooks.on('tools/pre-execute', ((exec: unknown, next: () => unknown) => {
+    // DSH 0.4.0-rc.2 dispatches `tools/execute` around `dispatchToolBody`
+    // (`tools/pre-execute` finishes BEFORE tool.execute() starts).
+    const dispose = hooks.on('tools/execute', ((exec: unknown, next: () => unknown) => {
       return bind(sessionCwd(exec), next)
     }) as (...args: never[]) => unknown)
     if (typeof dispose === 'function') disposers.push(dispose)

@@ -183,10 +183,13 @@ describe('node version probe', () => {
     expect(engine.uploads).toHaveLength(0)
   })
 
-  it('maps a rejected probe to EXEC_HOST_SSH_NODE_NOT_FOUND', async () => {
+  it('maps a rejected probe to EXEC_HOST_SSH_PROBE_FAILED with nodeMissing=false so transient SSH errors do not poison the host', async () => {
     engine.execError = new Error('ssh handshake failed')
     const transport = createExecHostTransport({ engine, alias: 'dev', daemon })
-    await expect(transport.open({})).rejects.toMatchObject({ code: EXEC_HOST_SSH_NODE_NOT_FOUND })
+    await expect(transport.open({})).rejects.toMatchObject({
+      code: 'EXEC_HOST_SSH_PROBE_FAILED',
+      nodeMissing: false,
+    })
     expect(engine.opens).toHaveLength(0)
   })
 })

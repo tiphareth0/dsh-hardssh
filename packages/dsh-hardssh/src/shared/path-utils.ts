@@ -2,22 +2,24 @@
  * Shared path utilities (host + browser; zero `node:*` imports).
  *
  * This is the single source of truth for local-path comparison, containment,
- * and anchor <-> remote-root translation. Legacy `base/anchor-path.ts` and
- * `switch/anchor-path.ts` re-export from here.
+ * and anchor <-> remote-root translation across host seams and client UI.
  *
  * @module dsh-hardssh/shared/path-utils
  */
 
-/** Normalize an anchor for comparison (Windows case-insensitive; POSIX not). */
+/** Normalize an anchor for comparison (Windows case-insensitive; POSIX not).
+ *  Resolves `.` and `..` segments so traversal strings like `<anchor>/../x`
+ *  never falsely match as descendants of `<anchor>`. */
 export function normalizeAnchorPath(path: string): string {
   const windowsStyle = /^[a-zA-Z]:[\\/]/.test(path) || path.includes('\\')
+  const canonical = normalizeComparisonPath(path)
   if (windowsStyle) {
-    const normalized = path.replace(/\//g, '\\')
+    const normalized = canonical.replace(/\//g, '\\')
     const rootLength = /^[a-zA-Z]:\\/.test(normalized) ? 3 : 0
     return trimTrailing(normalized, rootLength).toLowerCase()
   }
-  const rootLength = path.startsWith('/') ? 1 : 0
-  return trimTrailing(path, rootLength)
+  const rootLength = canonical.startsWith('/') ? 1 : 0
+  return trimTrailing(canonical, rootLength)
 }
 
 /** Drop trailing separators (either spelling) without touching the rest. */
@@ -96,23 +98,24 @@ export function isPathUnderAnchor(anchor: string, candidate: string): boolean {
 /**
  * Rewrite `<anchor>/<rest>` to `<remoteRoot>/<rest>` when `path` is the anchor
  * or under it; otherwise return `path` unchanged.
+ * Resolves `.` / `..` lexically first so `<anchor>/../other` never becomes
+ * `<remoteRoot>/../other`.
  */
 export function translateAnchorPath(anchor: string, remoteRoot: string, path: string): string {
-  const norm = trimTrailingSeparators
-  const a = norm(anchor)
-  const isWin = a.includes('\\') || /^[a-zA-Z]:/.test(a)
-  const normPath = (value: string): string => {
-    let out = norm(value)
-    if (isWin) out = out.replace(/\//g, '\\')
-    return out
-  }
-  const p = normPath(path)
-  const aa = isWin ? a.toLowerCase() : a
-  const pp = isWin ? p.toLowerCase() : p
-  if (pp === aa) return remoteRoot
-  if (pp.startsWith(`${aa}\\`) || pp.startsWith(`${aa}/`)) {
-    const tail = p.slice(a.length).replace(/^[\\/]+/, '').replace(/\\/g, '/')
-    return tail === '' ? remoteRoot : `${remoteRoot.replace(/\/+$/, '')}/${tail}`
+  const isWin = anchor.includes('\\') || /^[a-zA-Z]:/.test(anchor)
+  const normA = normalizeComparisonPath(anchor)
+  const normP = normalizeComparisonPath(path)
+  const aa = isWin ? normA.toLowerCase() : normA
+  const pp = isWin ? normP.toLowerCase() : normP
+  const aTrim = aa.length > 1 && aa.endsWith('/') && !/^[a-z]:\/$/.test(aa) ? aa.slice(0, -1) : aa
+  const pTrim = pp.length > 1 && pp.endsWith('/') && !/^[a-z]:\/$/.test(pp) ? pp.slice(0, -1) : pp
+  if (pTrim === aTrim) return remoteRoot
+  const prefix = aTrim.endsWith('/') ? aTrim : `${aTrim}/`
+  if (pTrim.startsWith(prefix)) {
+    const tail = normP.slice(prefix.length).replace(/^\/+/, '')
+    if (tail === '') return remoteRoot
+    const base = remoteRoot === '/' ? '' : remoteRoot.replace(/\/+$/, '')
+    return `${base}/${tail}`
   }
   return path
 }

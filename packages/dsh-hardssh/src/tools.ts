@@ -13,9 +13,9 @@
  * not cover: status (self-description), directory listing, and search.
  *
  * The bound-workspace operations (listing / glob / grep) come from the
- * `ops` resolver supplied at mount: it opens the logical connection via
- * `WorkspaceCore` and uses its `workspace.fs` / `workspace.search`
- * capabilities (provider-neutral). The tools never branch on `provider.id`.
+ * `ops` resolver supplied at mount: it resolves the workspace through the
+ * internal `WorkspaceWorldPool` and uses its cached fs/search worlds. The tools
+ * never branch on a backend identity.
  *
  * @module dsh-hardssh/tools
  */

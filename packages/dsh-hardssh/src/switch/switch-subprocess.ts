@@ -125,7 +125,7 @@ export function translateAnchorInArgv(
       skipNext = false
       return argument
     }
-    if (shell && argument === '-c') {
+    if (shell && /^-[a-zA-Z]*c$/.test(argument)) {
       skipNext = true
       return argument
     }
@@ -184,7 +184,10 @@ export class SwitchSubprocessRuntime extends SubprocessRuntime {
 
   /** The runtime for one spec (by its cwd); undefined means LOCAL. */
   private runtimeFor(cwd: string | undefined): SubprocessRuntime | undefined {
-    return this.deps.worldFor(cwd)
+    const direct = this.deps.worldFor(cwd)
+    if (direct !== undefined) return direct
+    if (cwd === undefined) return this.ambientWorld()
+    return undefined
   }
 
   /** Client binaries run on THIS machine even from a bound workspace — their
@@ -276,7 +279,10 @@ export class SwitchSubprocessRuntime extends SubprocessRuntime {
     try {
       const resolved = await this.deps.local.resolveExecutable(command, env, signal)
       const answer = spawnableShellFor(resolved) ?? resolved
-      if (isBare && !forcedClient) this.remember(this.localResolvedToRaw, normalizeExeKey(resolved), command)
+      if (isBare && !forcedClient) {
+        this.remember(this.localResolvedToRaw, normalizeExeKey(resolved), command)
+        if (answer !== resolved) this.remember(this.localResolvedToRaw, normalizeExeKey(answer), command)
+      }
       return answer
     } catch (error) {
       // A bare command missing locally may still exist on the ambient remote

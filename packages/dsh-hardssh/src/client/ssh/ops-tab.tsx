@@ -23,7 +23,7 @@ import type { ClientContext } from '../context.ts'
 import type { SidebarRightGuideEntry } from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 // Type-only: pulls the LocaleNamespaceMap augmentation.
 import type {} from '@deepseek-ai/dsh-client-ui-slots'
-import { tt } from '../i18n.ts'
+import { tt, useI18nRevision } from '../i18n.ts'
 import { SshPanel } from './panel/SshPanel.tsx'
 import type { SshApi } from './api.ts'
 import type { SessionSshTargetSource } from './session-target.ts'
@@ -79,5 +79,6 @@ export function registerOperationsTab(
 
 /** The tab chip and floating-panel header text. */
 function OpsTabTitle(): string {
+  useI18nRevision()
   return tt('ops.tab')
 }

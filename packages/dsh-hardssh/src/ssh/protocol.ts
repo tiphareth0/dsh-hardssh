@@ -278,6 +278,7 @@ export const SSH_API = {
   sessionSecret: SSH_API_BASE + '/session-secret',
   connections: SSH_API_BASE + '/connections',
   health: SSH_API_BASE + '/health',
+  refreshEnv: SSH_API_BASE + '/refresh-env',
 } as const
 
 /** One known-host record as seen by the browser (no secrets). */

@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Context } from '@deepseek-ai/cordis'
 import { normalizeAnchorPath, isPathUnderAnchor, normalizeRemoteRoot } from '../src/ledger.ts'
 import { WorkspaceLedger } from '../src/runtime/workspace-ledger.ts'
-import { WorkspaceProviderRegistry } from '../src/runtime/workspace-registry.ts'
-import { DefaultWorkspaceCore } from '../src/runtime/workspace-core.ts'
+import { WorkspaceWorldPool } from '../src/runtime/world-pool.ts'
 import { genericFsWorldFor } from '../src/fs.ts'
 import { genericSubprocessFor } from '../src/subprocess.ts'
 
@@ -35,10 +35,11 @@ describe('normalizeRemoteRoot', () => {
 describe('unready routing fails closed on the reserved anchor root (B-01)', () => {
   const anchorsRoot = '/home/u/.dsh/ssh-workspaces'
   const anchor = `${anchorsRoot}/ws-1`
-  /** A core that was constructed but never initialized: isReady() === false. */
-  const unready = (): DefaultWorkspaceCore => new DefaultWorkspaceCore(
+  /** A pool that was constructed but never initialized: isReady() === false. */
+  const unready = (): WorkspaceWorldPool => new WorkspaceWorldPool(
+    new Context(),
     new WorkspaceLedger(join(tmpdir(), `b01-ledger-${Math.random().toString(36).slice(2)}.json`)),
-    new WorkspaceProviderRegistry(),
+    {} as never,
   )
 
   it('refuses an anchor-root cwd for both seams while routing is not ready', () => {

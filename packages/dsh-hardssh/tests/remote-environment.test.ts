@@ -72,6 +72,9 @@ describe('readScrubbedRemoteEnvironment (P1-12)', () => {
     await readScrubbedRemoteEnvironment(engine(fake), 'a')
     vi.advanceTimersByTime(30_001)
     await readScrubbedRemoteEnvironment(engine(fake), 'a')
+    expect(fake.calls).toBe(1)
+    vi.advanceTimersByTime(300_000)
+    await readScrubbedRemoteEnvironment(engine(fake), 'a')
     expect(fake.calls).toBe(2)
   })
 

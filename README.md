@@ -12,7 +12,7 @@
 把服务器上的任意目录变成 **SSH 工作区**：绑定后，该会话里的文件读写与命令执行**透明地运行在远端主机**，
 你和 agent 都像在操作本机一样工作——同时提供完整的 SSH 运维面板（终端、传输、隧道、命令）。
 
-<!-- TODO(human): 替换为脱敏后的 0.4.0 UI 截图（旧 image/SSH工作区预览.png 与 image/SSH工作区管理.png 含真实别名/旧版界面，已移除引用）。 -->
+<!-- TODO(human): 替换为脱敏后的 0.4.0 UI 截图（旧截图含真实别名/旧版界面，已从仓库移除）。 -->
 
 ## 核心优势
 
@@ -33,20 +33,21 @@ ripgrep，本机工具读不到服务器上的工作区。现在这条 spawn 不
 工作区根会被拒绝。需要正则语法与显式预算、或宿主机没有可用正则引擎时，仍用 `remote_search`。同理，`pwsh` / `powershell` / `cmd`
 是客户端原生二进制，在本机执行。远端文件读写与命令执行（`read` / `write` / `edit` / `bash`）走的是已替换的 seam，**在远端生效**。
 
-### 2. 通用工作区底座：一套底座，适配所有插件
+### 2. 通用工作区底座：单账本 + 共享 world pool
 
-工作区能力没有焊死在 SSH 上。底层是平台无关的通用底座：
+工作区能力没有焊死在 SSH 上。当前实现收敛为：
 
 ```
-WorkspaceRecord / WorkspaceProvider / WorkspaceConnection / 能力(capability)
-              +  WorkspaceRegistry / WorkspaceLedger / WorkspaceRouter / Switch 门面
+WorkspaceLedger（唯一持久化账本）
+              + WorkspaceWorldPool（SSH fs/subprocess/search world 缓存，host 内部）
+              + ctx.workspaceRuntime（公开 WorkspaceRuntimeService / WorkspaceTarget）
+              + ctx.fs / ctx.subprocess（切换门面）
 ```
 
-- **SSH 只是其中一个 provider**（provider id = `ssh`），`local` 是另一个；同一套底座可以继续接
-  `docker` / `wsl` / 云 devbox / 远端容器——**上层插件、工具、UI 全都不用改**。
-- **唯一运行时**：seam 路由、工作区 CRUD、`remote_*` 工具、主机删除守卫全部读同一个台账，行为一致、无分歧。
-- **能力按需降级**：provider 只实现自己支持的能力
-  （`workspace.fs` / `workspace.process` / `workspace.search`），消费方 `get()` 拿不到就优雅降级。
+- **SSH 是当前内置的远端 backend**；本地工作区不写入账本，直接由 `WorkspaceTarget` 包装本地 `SandboxedFileSystem` / `LocalSubprocessRuntime`。
+- **唯一运行时**：seam 路由、工作区 CRUD、`remote_*` 工具、主机删除守卫和 `ctx.workspaceRuntime` 全部共享同一个账本与 world pool。
+- **公共 SDK**：第三方插件使用 `@tiphareth/dsh-hardssh/runtime` 的 `WorkspaceRuntimeService` / `WorkspaceTarget` / `WorkspaceEntry`；旧的 `./workspace`、`./base`、`ctx.workspaceCore` 和 `WorkspaceProvider` 已移除。自定义后端可通过 `registerBackend()` 接入 `RuntimeBackend`。
+- **迁移提示**：仍在使用 `ctx.workspaceCore` / `@tiphareth/dsh-hardssh/workspace` 的下游插件（如 `dsh-workbench`）需迁移到 `ctx.workspaceRuntime` / `@tiphareth/dsh-hardssh/runtime`。
 
 ### 3. 少数插件只需改几处接口——有给 agent 的适配手册
 
@@ -56,9 +57,9 @@ WorkspaceRecord / WorkspaceProvider / WorkspaceConnection / 能力(capability)
 | 插件里现在的东西 | 换成 |
 |---|---|
 | 直接 `node:fs` / `node:child_process` | `ctx.fs`（DSH FileSystem）/ `ctx.subprocess`（SubprocessRuntime） |
-| 自建的 path→远端映射、「remote 模式」布尔量 | `ctx.workspaceCore.findByAnchor()` / `openByAnchor()` |
-| 自建的 workspace 句柄类型 | `WorkspaceCore` / `WorkspaceConnection` / `WorkspaceRecord`（`@tiphareth/dsh-hardssh/workspace`） |
-| 自建的文件/进程能力契约 | `connection.get('workspace.fs' \| 'workspace.process' \| 'workspace.search')` |
+| 自建的 path→远端映射、「remote 模式」布尔量 | `ctx.workspaceRuntime.matchAnchor()` / `resolveTarget()` |
+| 自建的 workspace 句柄类型 | `WorkspaceRuntimeService` / `WorkspaceTarget` / `WorkspaceEntry`（`@tiphareth/dsh-hardssh/runtime`） |
+| 自建的文件/进程适配器 | `target.fsPromises()` / `target.childProcess()` / `target.transfer.stageToLocalTemp()` / `target.network.forwardPort()` |
 | 客户端自建的 local/remote 全局开关 | `ctx.sessions.list`（`current` + `byId[id].cwd`）+ 工作区快照的最长锚点匹配 |
 
 **让 agent 直接读 [packages/dsh-hardssh/SKILLS.md](./packages/dsh-hardssh/SKILLS.md) 即可完成适配**：
@@ -79,7 +80,7 @@ WorkspaceRecord / WorkspaceProvider / WorkspaceConnection / 能力(capability)
 - 需要无人值守时可显式启用 `vault`（AES-256-GCM + scrypt）加密存储；
 - 点「连接」后工作区徽章显示**连接中**指示；密码错误 / 认证拒绝 / 断联会**立即重开密码框并显示具体 SSH 原因**（不是笼统的失败提示）；
 - 主机密钥 TOFU：首次连接弹指纹确认，密钥变更立即告警；
-- 远端路径强收敛：provider 负责 root 约束，相对路径禁止 `..`，符号链接逃逸 fail closed；
+- 远端路径强收敛：`WorkspaceTarget.fs` 负责 root 约束，相对路径禁止 `..`，符号链接逃逸 fail closed；
 - **可选的每主机命令守卫**：给某台主机配一组「禁止命令」，agent 尝试执行时会被拦下并给出你写的提示（例如「登录节点禁止计算，请用 srun/sbatch 提交」）。默认**不拦截**任何主机，详见下文「[主机命令守卫](#主机命令守卫可选)」。
 
 ## 特性
@@ -156,7 +157,7 @@ NPM 包页面：https://www.npmjs.com/package/@tiphareth/dsh-hardssh
 - **可选集成**：`settings` / `systemPrompt` / `webServer` / 客户端 slot 缺失时**降级而不是失败**——插件照常加载，只是少了对应界面。
 - **可见状态**：`GET /api/dsh-ssh/health` 返回各功能面（SSH 工具、工作区运行时、文件路由、命令路由）的 `ready/degraded/failed`；非 ready 时工作区面板顶部会显示横幅说明原因。
 - **seam 失败不会拖垮宿主**：工作区运行时初始化失败时，替换行仍挂载本地后端（本机读写与命令继续可用），管理锚点窗口继续 fail closed；`ssh_*` 运维能力独立存活。
-- **远端路径规范化不依赖 GNU 工具**：`workspace.fs` 的路径解析改走协议级 SFTP `realpath`（缺失叶子按「最近已存在祖先 + 后缀」逐级解析），不再执行 `realpath -mz … | base64 -w0`，BSD/macOS、BusyBox 主机不会仅因缺少 GNU `realpath -m/-z` 就整条路径解析失败。
+- **远端路径规范化不依赖 GNU 工具**：远端 `SshFileSystem` 的路径解析改走协议级 SFTP `realpath`（缺失叶子按「最近已存在祖先 + 后缀」逐级解析），不再执行 `realpath -mz … | base64 -w0`，BSD/macOS、BusyBox 主机不会仅因缺少 GNU `realpath -m/-z` 就整条路径解析失败。
 - **远端搜索按实测能力分三级**：连接建立后探测一次该主机能用什么（`rg`、`find -printf`/`-mmin`、`grep -Z`/`--exclude-dir`、`mktemp`，**不猜 `uname`**），内容检索走 `rg` → POSIX `grep` → **SFTP 遍历**兜底，文件名/glob 走 POSIX `find` → SFTP 兜底；SFTP 兜底不执行任何远端命令，带深度/条数/字节预算并跳过 `.git`、`node_modules` 与符号链接目录。`remote_search` 支持 `syntax="fixed"`（默认）或 `"regex"`，正则需要主机有 `rg` 或 GNU `grep`，否则明确报错。
 
 ## 快速开始
@@ -256,7 +257,7 @@ dsh-hardssh: 已阻止在 login-node 上执行该命令（命中该主机的禁�
 - 工作区锚点目录：`~/.dsh/workspaces/anchors`
 - 主机密钥信任：`~/.dsh/ssh-known-hosts.json`
 - `vault` 模式的加密凭据：`~/.dsh/ssh-secrets/dsh-ssh-vault.json`（位于 `~/.dsh` 内，但被 fs seam 在所有派发路径上拒绝访问）
-- 终端诊断日志：`~/.dsh/dsh-hardssh-terminal.log`（每次侧边栏终端 spawn 的 `cwd`、清洗前后 argv、路由到 local 还是 remote；只记这些，不记环境变量与凭据）
+- 终端诊断日志（默认关闭）：设置 `DSH_HARDSSH_DEBUG_TERMINAL=1` 时写入 `~/.dsh/dsh-hardssh-terminal.log`（每次侧边栏终端 spawn 的 `cwd`、清洗前后 argv、路由到 local 还是 remote；只记这些，不记环境变量与凭据）
 
 以上文件按系统权限（0600 / 0700）落盘。
 
@@ -277,7 +278,7 @@ pnpm --filter @tiphareth/dsh-hardssh build       # 构建（lib/ 产物）
 
 **`~/.ssh/config` 里加了主机，插件里看不到 / 改了不生效？** —— 插件现在**实时读取**该文件（支持 `Host` / `HostName` / `Port` / `User` / `IdentityFile` / `ProxyJump`），**不需要导入**；但同名主机以插件存储里的编辑为准（GUI 覆盖层；方案 1 迁移后会反转为 config 为准）。`Include` / `Match` / 通配 `Host *` / 多模式 `Host a b` 目前不解析，会被跳过。
 
-**有密钥为什么还弹密码 / 首次连接报 `remote exit code null`？** —— 连接顺序固定为 **key → agent → password**：显式 `IdentityFile` 若不存在会回退到 `~/.ssh/id_ed25519` / `id_ecdsa` / `id_rsa`，再走 agent；只有都被服务器拒绝、且服务器允许密码时才询问。`0.2.7` 起首次连接的通道抖动会在新连接上**自动重试一次**，并把失败原因区分为「超时 / 通道提前关闭 / 非零退出码」，不会再出现无信息量的 `remote exit code null`。
+**有密钥为什么还弹密码 / 首次连接报 `remote exit code null`？** —— 连接顺序固定为 **key → agent → password**：显式配置的 `keyPath` / `IdentityFile` 若不存在会直接报错（不会静默回退到其他私钥）；仅在未显式指定密钥路径时，才自动探测 `~/.ssh/id_ed25519` / `id_ecdsa` / `id_rsa` / `id_dsa`，再走 agent；只有都被服务器拒绝、且服务器允许密码时才询问。`0.2.7` 起首次连接的通道抖动会在新连接上**自动重试一次**，并把失败原因区分为「超时 / 通道提前关闭 / 非零退出码」，不会再出现无信息量的 `remote exit code null`。
 
 **在桌面版上点 SSH 工作区的会话，没有弹出登录框** —— 0.2.0 删除了客户端会话列表里的 `current` 字段（客户端会话改为多实例），旧版插件因此在 0.2.0 上永远认为「没有会话被打开」：不弹密码框、右侧操作台也解析不到目标，且不报错。**`0.2.7` 起已适配**（改为按官方语义读列表行上的 `retainedBy.mainView`）。若你装的仍是 `0.2.5` / `0.2.6-alpha`，请升级到 `0.2.7`；临时绕法：左侧「添加工作区」→ SSH → 浏览远端目录，这条路径会正常弹密码框并把凭据放进引擎。
 
@@ -303,7 +304,7 @@ pnpm --filter @tiphareth/dsh-hardssh build       # 构建（lib/ 产物）
 
 > 顺带一个反直觉点：终端控制器是**先用 `resolveExecutable()` 校验 shell、再交给 seam 路由**的，而这个校验固定在本机进行；所以**本机 shell 解析失败时，绑定会话的远端终端也会一起失败**（即使它最终会换成远端 shell）——报错就是上面那条。
 
-> **`0.2.8` 起已从根上修掉**：插件的 `resolveExecutable()` 会先把 `WindowsApps` 别名换成真实可执行文件，解析失败且命令是 shell 名（`pwsh` / `powershell` / `cmd`）时回退到 `Program Files\PowerShell\7\pwsh.exe` → `System32\WindowsPowerShell\v1.0\powershell.exe` → `ComSpec`。所以裸 `pwsh` 也能直接用，上面"必须写绝对路径 / 包目录带版本号"的坑只存在于 `0.2.7` 及更早。排查终端问题时可以看 `~/.dsh/dsh-hardssh-terminal.log`（记录每次 spawn 的 `cwd`、清洗前后 argv、路由到 local 还是 remote）。
+> **`0.2.8` 起已从根上修掉**：插件的 `resolveExecutable()` 会先把 `WindowsApps` 别名换成真实可执行文件，解析失败且命令是 shell 名（`pwsh` / `powershell` / `cmd`）时回退到 `Program Files\PowerShell\7\pwsh.exe` → `System32\WindowsPowerShell\v1.0\powershell.exe` → `ComSpec`。所以裸 `pwsh` 也能直接用，上面"必须写绝对路径 / 包目录带版本号"的坑只存在于 `0.2.7` 及更早。排查终端问题时可设置 `DSH_HARDSSH_DEBUG_TERMINAL=1` 开启 `~/.dsh/dsh-hardssh-terminal.log`（默认关闭，仅记录每次 spawn 的 `cwd`、清洗前后 argv、路由到 local 还是 remote）。
 
 **连接时要求输入密码 / 提示“需要密码”** —— 安全默认不保存密码：首次连接、浏览远端目录时会弹窗输入一次，密码只留在内存里，**在本次运行内一直复用**。连接不再因空闲被回收（`idleTimeoutMs` 默认 `0`），电脑睡眠/网络抖动导致的断线会在下一次操作时静默重连并复用该密码；只有进程退出、服务器拒绝该凭据（认证失败）或你修改了主机配置后才需要重新输入。
 

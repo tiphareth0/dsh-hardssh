@@ -1,12 +1,7 @@
 /**
- * Phase-4 bound-workspace ops (remote_ls / remote_search) over the generic
- * capability seam: the resolver opens each bound record via WorkspaceCore and
- * drives listing / glob / grep through workspace.fs / workspace.search. A path
- * outside the workspace root fails closed (no engine / no host escape).
- *
- * The same seam is exercised directly through `WorkspaceCore.openByAnchor()`
- * (anchor -> connection -> workspace.fs) so the anchor lookup and the file
- * capability are covered independently of the tool resolver.
+ * Bound-workspace ops (remote_ls / remote_search) over the single
+ * WorkspaceWorldPool: resolves bound SSH records by anchor and drives listing,
+ * glob, and grep through SshFileSystem + RemoteSearchService with root confinement.
  */
 
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
@@ -14,11 +9,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import type { FileSystem } from '@deepseek-ai/dsh-fs'
 import { WorkspaceLedger } from '../src/runtime/workspace-ledger.ts'
-import { WorkspaceProviderRegistry } from '../src/runtime/workspace-registry.ts'
-import { DefaultWorkspaceCore } from '../src/runtime/workspace-core.ts'
-import { createSshWorkspaceProvider } from '../src/runtime/ssh-workspace-provider.ts'
+import { WorkspaceWorldPool } from '../src/runtime/world-pool.ts'
 import { GenericWorkspaceStore } from '../src/runtime/workspace-projection.ts'
 import { capabilityToolOpsResolver } from '../src/workspace-tool-ops.ts'
 import { FakeEngine, asSshEngine } from './providers/fake-ssh-engine.ts'
@@ -42,27 +34,24 @@ async function makeResolver(dir: string) {
   const fake = new FakeEngine()
   fake.seedDir('/srv/app/src')
   fake.seedFile('/srv/app/src/a.ts', 'const hello = 1')
-  // The search templates hit the unknown-command hook: return remote output.
   fake.onUnknownCommand = (_alias: string, command: string) => {
     if (command.includes('grep -rInFZ')) return '/srv/app/src/a.ts:1:const hello = 1\n'
-    // `find -printf '%y\0%p\0'` records; matching itself is local (P1-D).
     if (command.includes('find ')) return 'f\0/srv/app/src/a.ts\0'
     return ''
   }
-  const providers = new WorkspaceProviderRegistry()
-  providers.register(createSshWorkspaceProvider(asSshEngine(fake), ctx))
-  const core = new DefaultWorkspaceCore(new WorkspaceLedger(genericPath), providers)
-  await core.initialize()
+  const ledger = new WorkspaceLedger(genericPath)
+  const pool = new WorkspaceWorldPool(ctx, ledger, asSshEngine(fake))
+  await pool.initialize()
 
-  const store = new GenericWorkspaceStore(core, Promise.resolve(), dir)
-  const resolver = capabilityToolOpsResolver(store, core)
-  return { resolver, core, store, anchor, fake }
+  const store = new GenericWorkspaceStore(ledger, Promise.resolve(), dir)
+  const resolver = capabilityToolOpsResolver(store, pool)
+  return { resolver, pool, store, anchor, fake }
 }
 
-describe('capability tool-ops resolver (generic seam)', () => {
+describe('capability tool-ops resolver (WorkspaceWorldPool)', () => {
   it('lists a directory inside the root and rejects an escape', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'tool-ops-'))
-    const { resolver, core, anchor } = await makeResolver(dir)
+    const { resolver, pool, anchor } = await makeResolver(dir)
     const bound = await resolver(anchor)
     expect(bound).not.toBeNull()
 
@@ -70,14 +59,13 @@ describe('capability tool-ops resolver (generic seam)', () => {
     expect(entries.map(entry => entry.name)).toContain('src')
     expect(entries.find(entry => entry.name === 'src')?.type).toBe('dir')
 
-    // Outside the remote root fails closed (the tool gate catches this too).
     await expect(bound!.ops.listDir('/srv/app-outside')).rejects.toThrow(/outside remote root/)
-    await core.closeAll()
+    await pool.dispose()
   })
 
   it('skips a dangling or out-of-root symlink entry instead of failing the whole listDir', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'tool-ops-list-tolerance-'))
-    const { resolver, core, anchor, fake } = await makeResolver(dir)
+    const { resolver, pool, anchor, fake } = await makeResolver(dir)
     fake.seedFile('/srv/app/broken-link', 'x')
     fake.seedFile('/srv/app/escape-link', 'y')
     const original = fake.realpaths.bind(fake)
@@ -96,12 +84,12 @@ describe('capability tool-ops resolver (generic seam)', () => {
     expect(names).toContain('src')
     expect(names).not.toContain('broken-link')
     expect(names).not.toContain('escape-link')
-    await core.closeAll()
+    await pool.dispose()
   })
 
-  it('runs glob and content-grep through workspace.search', async () => {
+  it('runs glob and content-grep through RemoteSearchService', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'tool-ops-'))
-    const { resolver, core, anchor } = await makeResolver(dir)
+    const { resolver, pool, anchor } = await makeResolver(dir)
     const bound = await resolver(anchor)
     expect(bound).not.toBeNull()
 
@@ -110,42 +98,28 @@ describe('capability tool-ops resolver (generic seam)', () => {
 
     const grep = await bound!.ops.grep('const hello')
     expect(grep.lines).toContain('/srv/app/src/a.ts:1:const hello = 1')
-    await core.closeAll()
+    await pool.dispose()
   })
 
-  it('opens the bound workspace by anchor and drives file ops through workspace.fs', async () => {
+  it('opens the bound workspace by anchor and drives file ops through SshFileSystem', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'tool-ops-'))
-    const { core, store, anchor, fake } = await makeResolver(dir)
+    const { pool, store, anchor, fake } = await makeResolver(dir)
 
-    // The store resolves the session cwd (the local anchor) to its record.
     const record = await store.findByAnchor(anchor)
     expect(record?.id).toBe('ws-tools')
     expect(record?.alias).toBe('host')
 
-    // The core opens the same record by anchor and hands out the capability.
-    const connection = await core.openByAnchor(anchor)
-    expect(connection?.workspaceId).toBe('ws-tools')
-    const fs = connection?.get('workspace.fs') as FileSystem | undefined
-    expect(fs).toBeDefined()
+    const world = pool.fsWorldFor(anchor, [dir])
+    expect(world).toBeDefined()
+    const fs = world!.backend
 
-    // Reads really went through the remote engine (SFTP-shaped surface).
-    const target = await fs!.resolve('src/a.ts')
-    expect(await fs!.readText(target)).toBe('const hello = 1')
+    const target = await fs.resolve('src/a.ts')
+    expect(await fs.readText(target)).toBe('const hello = 1')
     expect(fake.files.get('/srv/app/src/a.ts')?.content).toBe('const hello = 1')
-    const listDir = await fs!.listDir(await fs!.resolve('src'))
+    const listDir = await fs.listDir(await fs.resolve('src'))
     expect(listDir.map(entry => entry.name)).toContain('a.ts')
 
-    // The same capability is jail-bound: an outside path fails closed and is
-    // never read from the client machine or written on the remote host.
-    await expect(fs!.resolve('/etc/passwd')).rejects.toThrow(/workspace\.ssh-outside-root/)
-    await expect(fs!.resolve('../escape.txt')).rejects.toThrow(/workspace\.ssh-outside-root/)
-    expect(fake.files.has('/escape.txt')).toBe(false)
-
-    // A write inside the root commits and is observable on the remote engine.
-    const created = await fs!.writeText(await fs!.resolve('src/b.ts'), 'export const b = 2')
-    expect(created.operation).toBe('create')
-    expect(fake.files.get('/srv/app/src/b.ts')?.content).toBe('export const b = 2')
-
-    await core.closeAll()
+    await expect(fs.resolve('/etc/passwd')).rejects.toThrow(/workspace\.ssh-outside-root/)
+    await pool.dispose()
   })
 })

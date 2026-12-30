@@ -12,7 +12,11 @@ import { tmpdir } from 'node:os'
 import { join, posix } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SshEngine } from '../ssh/engine.ts'
-import { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
+import {
+  SubprocessError,
+  SubprocessExecutableNotFoundError,
+  SubprocessRuntime,
+} from '@deepseek-ai/dsh-subprocess'
 import type {
   SubprocessHandle,
   SubprocessSpawnSpec,
@@ -166,11 +170,13 @@ export class SshSubprocessRuntime extends SubprocessRuntime {
     env?: Readonly<Record<string, string>>,
     signal?: AbortSignal,
   ): Promise<string> {
-    if (command.length === 0) throw new Error('subprocess-ssh: executable name must be non-empty')
+    if (command.length === 0) {
+      throw new SubprocessExecutableNotFoundError('subprocess-ssh: executable name must be non-empty')
+    }
     signal?.throwIfAborted()
     const state = this.getState()
     if (state.mode !== 'remote' || state.alias === undefined) {
-      throw new Error('subprocess-ssh: not in remote mode — switch the GUI to SSH mode first')
+      throw new SubprocessError('subprocess-ssh: not in remote mode — switch the GUI to SSH mode first', 'SUBPROCESS_SPAWN_FAILED')
     }
     if (posix.isAbsolute(command)) {
       const result = await this.engine.exec(
@@ -180,16 +186,23 @@ export class SshSubprocessRuntime extends SubprocessRuntime {
       )
       signal?.throwIfAborted()
       if (!result.success || result.exitCode !== 0) {
-        throw new Error(`subprocess-ssh: command ${JSON.stringify(command)} is not an executable file`)
+        throw new SubprocessExecutableNotFoundError(`subprocess-ssh: command ${JSON.stringify(command)} is not an executable file`)
       }
       return command
     }
     if (command.includes('/')) {
-      throw new Error(
+      throw new SubprocessExecutableNotFoundError(
         `subprocess-ssh: command ${JSON.stringify(command)} is a relative path; use an absolute path or a bare PATH name`,
       )
     }
-    const path = env?.PATH
+    let path = env?.PATH
+    if (path === undefined) {
+      try {
+        path = (await readScrubbedRemoteEnvironment(this.engine, state.alias)).get('PATH')
+      } catch {
+        path = undefined
+      }
+    }
     const prefix = path === undefined ? '' : `PATH=${quoteShellArg(path)} `
     const result = await this.engine.exec(state.alias, `${prefix}command -v -- ${quoteShellArg(command)}`, 10_000)
     signal?.throwIfAborted()
@@ -198,10 +211,10 @@ export class SshSubprocessRuntime extends SubprocessRuntime {
       || executable.length === 0
       || executable.includes('\n')
       || (!posix.isAbsolute(executable) && !executable.includes('/'))) {
-      throw new Error(`subprocess-ssh: executable ${JSON.stringify(command)} did not resolve to one absolute path`)
+      throw new SubprocessExecutableNotFoundError(`subprocess-ssh: executable ${JSON.stringify(command)} did not resolve to one absolute path`)
     }
     const root = state.remoteRoot
-    if (root === undefined) throw new Error('subprocess-ssh: remote workspace root is not set')
+    if (root === undefined) throw new SubprocessError('subprocess-ssh: remote workspace root is not set', 'SUBPROCESS_SPAWN_FAILED')
     return posix.isAbsolute(executable) ? executable : posix.resolve(root, executable)
   }
 
@@ -222,7 +235,7 @@ export class SshSubprocessRuntime extends SubprocessRuntime {
     if (this.closePromise !== undefined) throw new Error('subprocess-ssh: service is disposing')
     const program = spec.argv[0]
     if (program === undefined || program.length === 0) {
-      throw new Error('invalid argv: expected a non-empty program name at argv[0]')
+      throw new SubprocessError('invalid argv: expected a non-empty program name at argv[0]', 'SUBPROCESS_INVALID_ARGV')
     }
     requireRepresentableGrace(spec.graceMs)
     if (spec.signal?.aborted === true) {
@@ -271,7 +284,7 @@ export class SshSubprocessRuntime extends SubprocessRuntime {
     if (this.closePromise !== undefined) throw new Error('subprocess-ssh: service is disposing')
     const program = spec.argv[0]
     if (program === undefined || program.length === 0) {
-      throw new Error('subprocess-ssh: terminal argv must contain a program')
+      throw new SubprocessError('subprocess-ssh: terminal argv must contain a program', 'SUBPROCESS_INVALID_ARGV')
     }
     requireRepresentableGrace(spec.graceMs)
     spec.signal?.throwIfAborted()
