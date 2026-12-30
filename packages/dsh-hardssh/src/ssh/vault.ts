@@ -200,6 +200,8 @@ export class Vault {
   private readonly path: string
   private document: VaultDocument = emptyDocument()
   private unlockedKey: Buffer | undefined
+  /** Bumped by lock()/dispose(); an in-flight unlock that sees a change aborts. */
+  private lockEpoch = 0
   private lockTimer: ReturnType<typeof setTimeout> | undefined
   private readonly idleLockMs: number
   private readonly leaked = new Set<string>()
@@ -301,8 +303,9 @@ export class Vault {
       if (remaining > 0) {
         throw new VaultLockoutError(`vault locked: too many failed attempts — retry after ${Math.ceil(remaining / 1000)}s`, remaining)
       }
-      // Lockout expired: reset.
-      doc.meta.attempts = 0
+      // Lockout expired: clear only the deadline. The attempt count is kept so
+      // a later failure escalates the exponential backoff (30s -> 60s -> ...);
+      // it resets to 0 only after a successful unlock.
       doc.meta.lockedUntil = 0
     }
   }
@@ -314,11 +317,11 @@ export class Vault {
       try { this.save() } catch (error) { doc.meta = previousMeta; throw error }
     }
     const verifier = doc.verifier
-    try {
-      const plain = this.decryptEntryBuffer(key, verifier.aad, verifier.nonceB64, verifier.ciphertextB64, verifier.tagB64)
-      if (plain.toString('utf8') !== VERIFIER_TEXT) throw new Error('verifier mismatch')
-      plain.fill(0)
-    } catch {
+      try {
+        const plain = this.decryptEntryBuffer(key, verifier.aad, verifier.nonceB64, verifier.ciphertextB64, verifier.tagB64)
+        if (plain.toString('utf8') !== VERIFIER_TEXT) throw new Error('verifier mismatch')
+        plain.fill(0)
+      } catch {
       doc.meta.attempts += 1
       if (doc.meta.attempts >= LOCKOUT_THRESHOLD) {
         const backoff = backoffFor(doc.meta.attempts)
@@ -327,9 +330,15 @@ export class Vault {
         throw new VaultLockoutError(`vault locked after ${doc.meta.attempts} failed attempts — retry after ${Math.ceil(backoff / 1000)}s`, backoff)
       }
       persistFailure()
-      throw new VaultAuthError(`wrong vault password (${doc.meta.attempts}/${LOCKOUT_THRESHOLD} attempts used)`, LOCKOUT_THRESHOLD - doc.meta.attempts)
+        throw new VaultAuthError(`wrong vault password (${doc.meta.attempts}/${LOCKOUT_THRESHOLD} attempts used)`, LOCKOUT_THRESHOLD - doc.meta.attempts)
+      }
+      // Successful verification is the ONLY place the failure budget resets.
+      if (doc.meta.attempts !== 0 || doc.meta.lockedUntil !== 0) {
+        doc.meta.attempts = 0
+        doc.meta.lockedUntil = 0
+        persistFailure()
+      }
     }
-  }
 
   private encryptEntryBuffer(key: Buffer, aad: string, plaintext: Buffer): { nonceB64: string; ciphertextB64: string; tagB64: string } {
     const nonce = randomBytes(NONCE_BYTES)
@@ -410,11 +419,16 @@ export class Vault {
       if (this.unlockedKey !== undefined) { this.touch(); return }
       this.checkLockout()
       const doc = this.document
-      if (doc.verifier.ciphertextB64 === '') {
-        // First unlock: create the verifier with this password.
-        const salt = randomBytes(SALT_BYTES)
-        const kdf: VaultKdfParams = { algorithm: 'scrypt', N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P, saltB64: salt.toString('base64') }
-        const key = await this.deriveKey(password, kdf)
+        if (doc.verifier.ciphertextB64 === '') {
+          // First unlock: create the verifier with this password.
+          const salt = randomBytes(SALT_BYTES)
+          const kdf: VaultKdfParams = { algorithm: 'scrypt', N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P, saltB64: salt.toString('base64') }
+          const epoch = this.lockEpoch
+          const key = await this.deriveKey(password, kdf)
+          if (this.lockEpoch !== epoch) {
+            key.fill(0)
+            throw new VaultLockedError()
+          }
         const box = this.encryptEntryBuffer(key, entryAad('host.password', 'vault-verify'), Buffer.from(VERIFIER_TEXT, 'utf8'))
         const next: VaultDocument = {
           ...doc,
@@ -432,7 +446,12 @@ export class Vault {
         this.touch()
         return
       }
-      const key = await this.deriveKey(password, doc.kdf)
+        const epoch = this.lockEpoch
+        const key = await this.deriveKey(password, doc.kdf)
+        if (this.lockEpoch !== epoch) {
+          key.fill(0)
+          throw new VaultLockedError()
+        }
       try {
         await this.verifyPassword(key, password)
       } catch (error) {
@@ -447,6 +466,7 @@ export class Vault {
   /** Lock: drop the in-memory key. JS strings cannot be zeroized; the Buffer
    *  key is wiped. */
   lock(): void {
+    this.lockEpoch += 1
     if (this.lockTimer !== undefined) clearTimeout(this.lockTimer)
     this.lockTimer = undefined
     if (this.unlockedKey !== undefined) {
@@ -488,20 +508,22 @@ export class Vault {
 
   /** Reveal one secret (unlock required); registers it for redaction. */
   async reveal(ref: string): Promise<string> {
-    const key = this.requireKey()
-    const entry = this.document.secrets.find(candidate => candidate.ref === ref)
-    if (entry === undefined) throw new VaultError('VAULT_MISSING', `no secret for ref '${ref}'`)
-    // Integrity self-check: SHA3 of the ciphertext must match.
-    const data = `${entry.nonceB64}${entry.ciphertextB64}${entry.tagB64}`
-    if (sha3_256Hex(data) !== entry.sha3) {
-      throw new VaultError('VAULT_CORRUPTED', `entry '${ref}' failed its SHA3-256 integrity check`)
-    }
-    const plain = this.decryptEntryBuffer(key, entry.aad, entry.nonceB64, entry.ciphertextB64, entry.tagB64)
-    const text = plain.toString('utf8')
-    plain.fill(0)
-    this.leaked.add(text)
-    this.touch()
-    return text
+    return this.enqueueMutation(() => {
+      const key = this.requireKey()
+      const entry = this.document.secrets.find(candidate => candidate.ref === ref)
+      if (entry === undefined) throw new VaultError('VAULT_MISSING', `no secret for ref '${ref}'`)
+      // Integrity self-check: SHA3 of the ciphertext must match.
+      const data = `${entry.nonceB64}${entry.ciphertextB64}${entry.tagB64}`
+      if (sha3_256Hex(data) !== entry.sha3) {
+        throw new VaultError('VAULT_CORRUPTED', `entry '${ref}' failed its SHA3-256 integrity check`)
+      }
+      const plain = this.decryptEntryBuffer(key, entry.aad, entry.nonceB64, entry.ciphertextB64, entry.tagB64)
+      const text = plain.toString('utf8')
+      plain.fill(0)
+      this.leaked.add(text)
+      this.touch()
+      return text
+    })
   }
 
   /** Delete one secret (host delete / cleanup). */
@@ -575,9 +597,10 @@ export class Vault {
   redact(text: string): string {
     if (this.leaked.size === 0) return text
     let out = text
-    for (const value of this.leaked) {
-      if (value.length > 0) out = out.split(value).join('[REDACTED]')
-    }
+    // Longest first: a short secret that is a prefix of a longer one would
+    // otherwise replace the prefix and leave the suffix leaking.
+    const values = [...this.leaked].filter(value => value.length > 0).sort((a, b) => b.length - a.length)
+    for (const value of values) out = out.split(value).join('[REDACTED]')
     return out
   }
 

@@ -335,11 +335,14 @@ export interface GenericBootOptions {
  * then the newest `.backup-*`, then a legacy re-import — and, failing that,
  * refuses to start so the surfaces fail closed instead of showing nothing.
  *
- * The recovery is verified against the marker's own id list, so a source that
- * would restore FEWER workspaces than were recorded is rejected instead of
- * accepted as success. A ledger that exists but is corrupt is treated like a
- * missing one; a ledger that exists and is valid is authoritative even when it
- * is empty (deleting every workspace is a legitimate, recorded intent).
+ * A valid non-empty `.last-good` or `.backup-*` snapshot is authoritative: the
+ * marker's frozen id list can be stale after later deletions/creations, so it
+ * must not veto a healthy newer snapshot. Only the last-resort legacy re-import
+ * is checked against the marker's ids. A corrupt ledger is first moved aside to
+ * `<ledger>.corrupt-<timestamp>` (preserved for inspection, never overwritten);
+ * every restore candidate is written and structurally validated in a temporary
+ * file before an atomic rename. A ledger that exists and is valid is
+ * authoritative even when empty (deleting every workspace is a recorded intent).
  *
  * On any failure the promise rejects and the core stays NOT ready, so workspace
  * consumers fail closed instead of silently operating local files.

@@ -77,13 +77,17 @@ export function legacySshRecordToWorkspaceRecord(record: SshWorkspaceRecord): Wo
 
 /** Repeated WorkspaceLedger.create() calls cannot provide an all-or-nothing full-snapshot conversion with one backup. */
 export async function migrateLegacySshLedger(options: WorkspaceMigrationOptions): Promise<WorkspaceMigrationReport> {
-  const now = options.now?.() ?? new Date()
-  const legacyBytes = await readLegacyBytes(options.legacyPath)
-  const legacy = parseLegacyRecords(legacyBytes.toString('utf8'))
-  const mapped = legacy.map(legacySshRecordToWorkspaceRecord)
-  assertValidRecords(mapped)
+    const now = options.now?.() ?? new Date()
+    const legacyBytes = await readLegacyBytes(options.legacyPath)
+    const legacy = parseLegacyRecords(legacyBytes.toString('utf8'))
+    const mapped = legacy.map(legacySshRecordToWorkspaceRecord)
+    assertValidRecords(mapped)
+  
+    // A corrupt generic ledger must be moved aside first: WorkspaceLedger.list()
+    // would otherwise re-read the truncated file and throw before migration runs.
+    await quarantineCorruptLedger(options.genericPath)
 
-  const ledger = new WorkspaceLedger(options.genericPath)
+    const ledger = new WorkspaceLedger(options.genericPath)
   const existing = await ledger.list()
   const existingById = new Map(existing.map(record => [record.id, record]))
   const mappedIds = new Set(mapped.map(record => record.id))
@@ -331,8 +335,17 @@ export interface GenericLedgerRecoveryOptions {
   log?: (message: string) => void
 }
 
-/** Whether a candidate record set satisfies the marker's expectations. */
-function candidateProblem(records: readonly WorkspaceRecord[], expectedIds?: readonly string[]): string | undefined {
+  /**
+   * Whether a candidate record set is usable.
+   *
+   * A rolling `.last-good` or `.backup-*` snapshot is AUTHORITATIVE when it is a
+   * valid, non-empty ledger: the user may have deleted workspaces that the
+   * frozen cutover marker still lists, so comparing against `expectedIds` would
+   * reject a healthy newer snapshot and let a stale legacy re-import resurrect
+   * deleted workspaces. `expectedIds` is only checked for the legacy re-import
+   * tier (the last resort).
+   */
+  function candidateProblem(records: readonly WorkspaceRecord[], expectedIds?: readonly string[]): string | undefined {
   if (records.length === 0) return 'it holds no records'
   if (expectedIds === undefined || expectedIds.length === 0) return undefined
   const present = new Set(records.map(record => record.id))
@@ -344,16 +357,40 @@ function candidateProblem(records: readonly WorkspaceRecord[], expectedIds?: rea
 }
 
 /** Read and validate a ledger file; returns undefined when absent/unreadable. */
-async function readLedgerRecords(path: string): Promise<WorkspaceRecord[] | undefined> {
-  try {
-    const parsed = JSON.parse(await readFile(path, 'utf8')) as unknown
-    if (!Array.isArray(parsed)) return undefined
-    assertValidRecords(parsed)
-    return parsed.map(record => structuredClone(record))
-  } catch {
-    return undefined
+  async function readLedgerRecords(path: string): Promise<WorkspaceRecord[] | undefined> {
+    try {
+      const parsed = JSON.parse(await readFile(path, 'utf8')) as unknown
+      if (!Array.isArray(parsed)) return undefined
+      assertValidRecords(parsed)
+      return parsed.map(record => structuredClone(record))
+    } catch {
+      return undefined
+    }
   }
-}
+
+  /**
+   * Move a corrupt generic ledger aside to `<genericPath>.corrupt-<timestamp>`.
+   * Keeps the damaged bytes for inspection and unblocks migration/recovery from
+   * re-reading them. A readable, absent, or non-existent file is untouched.
+   */
+  async function quarantineCorruptLedger(genericPath: string): Promise<string | undefined> {
+    let exists = true
+    try {
+      await stat(genericPath)
+    } catch {
+      exists = false
+    }
+    if (!exists) return undefined
+    if (await readLedgerRecords(genericPath) !== undefined) return undefined
+    const moved = `${genericPath}.corrupt-${Date.now()}`
+    try {
+      await rename(genericPath, moved)
+    } catch {
+      return undefined
+    }
+    console.warn(`[dsh-hardssh] corrupt workspace ledger moved aside to '${moved}'`)
+    return moved
+  }
 
 /**
  * Classify the generic ledger file so the boot can tell "legitimately empty"
@@ -387,9 +424,13 @@ export async function inspectGenericLedger(path: string): Promise<'absent' | 're
  * @param options - paths, the expected ids, and an optional logger.
  * @returns which source was used, or `recovered: false` plus the reason.
  */
-export async function recoverGenericLedger(options: GenericLedgerRecoveryOptions): Promise<GenericLedgerRecoveryResult> {
-  const log = options.log ?? ((message: string) => { console.warn(message) })
-  const candidates: Array<{ source: GenericLedgerRecoverySource; path: string }> = []
+  export async function recoverGenericLedger(options: GenericLedgerRecoveryOptions): Promise<GenericLedgerRecoveryResult> {
+    const log = options.log ?? ((message: string) => { console.warn(message) })
+    // A corrupt ledger must not block the recovery candidates from being read
+    // (and must not be overwritten silently): move it aside first.
+    const quarantined = await quarantineCorruptLedger(options.genericPath)
+    if (quarantined !== undefined) log(`[dsh-hardssh] corrupt workspace ledger moved aside to '${quarantined}' before recovery`)
+    const candidates: Array<{ source: GenericLedgerRecoverySource; path: string }> = []
   const lastGood = `${options.genericPath}.last-good`
   if (await fileExists(lastGood)) candidates.push({ source: 'last-good', path: lastGood })
   for (const backup of await listLedgerBackups(options.genericPath)) {
@@ -402,21 +443,29 @@ export async function recoverGenericLedger(options: GenericLedgerRecoveryOptions
       log(`[dsh-hardssh] ledger recovery candidate '${candidate.path}' is unusable: not a valid workspace ledger`)
       continue
     }
-    const problem = candidateProblem(parsed, options.expectedIds)
+      // New-ledger snapshots are authoritative on their own (a valid non-empty
+      // backup wins over the frozen marker id list).
+      const problem = parsed.length === 0 ? 'it holds no records' : undefined
     if (problem !== undefined) {
       log(`[dsh-hardssh] ledger recovery candidate '${candidate.path}' is insufficient: ${problem}`)
       continue
     }
-    try {
-      await mkdir(dirname(options.genericPath), { recursive: true })
       const temporary = `${options.genericPath}.tmp-${process.pid}-${randomUUID()}`
-      await writeFile(temporary, JSON.stringify(parsed, null, 2), 'utf8')
-      await rename(temporary, options.genericPath)
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      log(`[dsh-hardssh] ledger recovery from '${candidate.path}' failed while writing: ${message}`)
-      continue
-    }
+      try {
+        await mkdir(dirname(options.genericPath), { recursive: true })
+        await writeFile(temporary, JSON.stringify(parsed, null, 2), 'utf8')
+        // Validate the WRITTEN temporary file before renaming it over the ledger.
+        const written = await readLedgerRecords(temporary)
+        if (written === undefined || written.length !== parsed.length) {
+          throw new Error('the written ledger failed its structural validation')
+        }
+        await rename(temporary, options.genericPath)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        try { await rm(temporary, { force: true }) } catch { /* best-effort cleanup */ }
+        log(`[dsh-hardssh] ledger recovery from '${candidate.path}' failed while writing: ${message}`)
+        continue
+      }
     log(`[dsh-hardssh] restored ${parsed.length} workspace(s) into '${options.genericPath}' from ${candidate.source} '${candidate.path}'`)
     return { recovered: true, source: candidate.source, path: candidate.path, recordCount: parsed.length }
   }

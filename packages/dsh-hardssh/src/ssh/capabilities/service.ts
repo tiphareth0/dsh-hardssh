@@ -93,7 +93,7 @@ export function capabilityProbeCommand(): string {
     flag('grep.null', 'grep -Z -F --version'),
     flag('grep.exclude-dir', 'grep --exclude-dir=node_modules -F --version'),
     value('mktemp.path', '$(command -v mktemp 2>/dev/null | head -c 200)'),
-  ].join('; ')
+  ].join('\n')
 }
 
 /** Parse the `key\tvalue` report into a first-wins map. */

@@ -88,10 +88,12 @@ export function includeMatches(pattern: string, relativePath: string): boolean {
  */
 export function globLiteralPrefix(pattern: string): string {
   const segments = pattern.replace(/^\/+/, '').split('/')
-  const literal: string[] = []
-  for (const segment of segments.slice(0, -1)) {
-    if (segment === '' || segment === '.' || /[*?[\]]/.test(segment)) break
-    literal.push(segment)
-  }
+    const literal: string[] = []
+    for (const segment of segments.slice(0, -1)) {
+      // `.`/`..` are directory traversals, never a literal search anchor: stop
+      // the prefix before them so `../../etc/*` cannot escape the root.
+      if (segment === '' || segment === '.' || segment === '..' || /[*?[\]]/.test(segment)) break
+      literal.push(segment)
+    }
   return literal.join('/')
 }

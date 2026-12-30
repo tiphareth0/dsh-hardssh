@@ -18,6 +18,8 @@
  */
 
 import { FileSystem, FsError } from '@deepseek-ai/dsh-fs'
+import { realpathSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, resolve as resolvePath } from 'node:path'
 import type {
   FsDeleteOutcome,
   FsDirEntry,
@@ -193,6 +195,39 @@ export class SwitchFileSystem extends FileSystem {
   }
 
   /**
+   * Deny-check a LOCAL path robustly: resolve relative paths against the call's
+   * cwd, then canonicalize through the nearest existing ancestor so a symlink
+   * pointing into the protected client directory cannot bypass the check.
+   * Missing tails (ENOENT/ENOTDIR) are checked against the resolved ancestor.
+   */
+  private assertLocalPathAllowed(path: string, cwd: string | undefined): void {
+    const absolute = isAbsolute(path) || /^[a-zA-Z]:[\\/]/.test(path) || path.startsWith('\\\\')
+      ? path
+      : resolvePath(cwd ?? process.cwd(), path)
+    this.assertNotDenied(absolute, '')
+    let cursor = absolute
+    const suffix: string[] = []
+    for (;;) {
+      let real: string
+      try {
+        real = realpathSync.native(cursor)
+      } catch (error: unknown) {
+        const code = (error as { code?: unknown }).code
+        if (code !== 'ENOENT' && code !== 'ENOTDIR') return
+        const parent = dirname(cursor)
+        if (parent === cursor) return
+        suffix.unshift(basename(cursor))
+        cursor = parent
+        continue
+      }
+      // Outside the try: a denial must propagate, not look like a realpath miss.
+      const target = suffix.length === 0 ? real : join(real, ...suffix)
+      this.assertNotDenied(target, '')
+      return
+    }
+  }
+
+  /**
    * The world owning one call: an explicit anchor path (this workspace's or a
    * SIBLING's) wins over the session cwd, because anchors are physically under
    * the local-infrastructure root and would otherwise be carved out as local.
@@ -230,9 +265,12 @@ export class SwitchFileSystem extends FileSystem {
       // This is the point where the routing decision is finally LOCAL, so a
       // protected client directory is refused here rather than handed to the
       // local backend.
-      this.assertNotDenied(path, '')
+      this.assertLocalPathAllowed(path, opts?.cwd)
       const raw = await this.local.resolve(path, opts)
       return { targetKey: String(raw.targetKey) as FsTarget['targetKey'], displayPath: raw.displayPath }
+    }
+    if (world.namespace === '') {
+      this.assertLocalPathAllowed(path, opts?.cwd)
     }
     const raw = await world.backend.resolve(effectivePath, this.remoteOpts(world, opts))
     return {
@@ -321,8 +359,11 @@ export class SwitchFileSystem extends FileSystem {
       ? translateAnchorPath(world.anchorPath, world.remoteRoot, path)
       : path
     if (world.namespace !== '' && !belongsToRemoteWorld(effectivePath, this.deps)) {
-      this.assertNotDenied(path, '')
+      this.assertLocalPathAllowed(path, opts?.cwd)
       return this.local.lstat(path, opts, signal)
+    }
+    if (world.namespace === '') {
+      this.assertLocalPathAllowed(path, opts?.cwd)
     }
     return world.backend.lstat(effectivePath, this.remoteOpts(world, opts), signal)
   }

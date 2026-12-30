@@ -241,6 +241,7 @@ function keyNeedsPassphrase(keyPath: string): boolean {
   try {
     const text = readFileSync(keyPath, 'utf8')
     if (/Proc-Type:\s*4,ENCRYPTED/i.test(text)) return true
+    if (text.includes('-----BEGIN ENCRYPTED PRIVATE KEY-----')) return true
     if (text.includes('OPENSSH PRIVATE KEY')) {
       const base64 = text.replace(/-----[^-]*-----/g, '').replace(/\s+/g, '')
       const header = Buffer.from(base64, 'base64').toString('latin1', 0, 512)
@@ -296,16 +297,40 @@ export function buildConnectConfig(
   if (auth.kind === 'password') {
     config.password = auth.password
   }
-  // Key material: the configured key when it is present, else OpenSSH's default
-  // key. A host whose IdentityFile has not been delivered yet is therefore still
-  // reachable through the usual key, instead of failing before the handshake.
-  // The explicit passphrase belongs to the configured key only.
-  let keyPath = auth.kind === 'key' && auth.keyPath !== undefined ? expandHome(auth.keyPath) : undefined
-  let keyPassphrase = auth.kind === 'key' ? auth.passphrase : undefined
-  if (keyPath === undefined || keyPath === '' || !existsSync(keyPath)) {
-    keyPath = (buildContext.defaultKeyPath ?? defaultPrivateKeyPath)()
-    keyPassphrase = undefined
-  }
+    // Key material:
+    // - a password-kind host NEVER auto-loads ~/.ssh/id_* default keys (an
+    //   encrypted default would otherwise make ssh2 throw before the handshake);
+    // - an EXPLICIT configured key is honoured for every auth kind and must
+    //   exist: a wrong keyPath is an error, never a silent fallback to a default;
+    // - only a key-kind host without an explicit key probes the OpenSSH default
+    //   keys (auth kinds are password/key; the agent is always considered when
+    //   available). An encrypted default key is skipped when a password or the
+    //   agent can still authenticate, and prompts for its passphrase otherwise.
+    const explicitKeyPath = auth.keyPath !== undefined && auth.keyPath !== ''
+    const hasOtherAuth = (config.password !== undefined && config.password !== '') || agent !== undefined
+    let keyPath: string | undefined
+    let keyPassphrase: string | undefined
+    if (explicitKeyPath) {
+      const explicit = expandHome(auth.keyPath!)
+      if (!existsSync(explicit)) {
+        throw new Error(`private key not found: '${auth.keyPath}' (configured keyPath/IdentityFile; not falling back to default keys)`)
+      }
+      keyPath = explicit
+      keyPassphrase = auth.passphrase
+    } else if (auth.kind === 'key') {
+      const candidate = (buildContext.defaultKeyPath ?? defaultPrivateKeyPath)()
+      if (candidate !== undefined) {
+        const passphrase = auth.passphrase
+        if (keyNeedsPassphrase(candidate) && (passphrase === undefined || passphrase === '')) {
+          if (!hasOtherAuth) throw new NeedsPasswordError(entry.alias, 'passphrase')
+          // Skip the encrypted default key; ssh2 would throw on it even though
+          // password or agent authentication is available.
+        } else {
+          keyPath = candidate
+          keyPassphrase = passphrase
+        }
+      }
+    }
   if (keyPath !== undefined) {
     config.privateKey = readFileSync(keyPath, 'utf8')
     if (keyPassphrase !== undefined && keyPassphrase !== '') config.passphrase = keyPassphrase
@@ -991,8 +1016,8 @@ export class ConnectionManager {
     // NO key material and NO agent; a rejected key still produces the prompt from
     // the auth-failure path.
     if (resolved?.kind === 'password' && (resolved.password === undefined || resolved.password === '')) {
-      const hasKeyMaterial = (resolved.keyPath !== undefined && resolved.keyPath !== '' && existsSync(expandHome(resolved.keyPath)))
-        || defaultPrivateKeyPath() !== undefined
+      // A password-kind host never auto-loads default private keys.
+      const hasKeyMaterial = resolved.keyPath !== undefined && resolved.keyPath !== '' && existsSync(expandHome(resolved.keyPath))
       if (!hasKeyMaterial && sshAgentConfig() === undefined) {
         throw new NeedsPasswordError(entry.alias, 'password')
       }

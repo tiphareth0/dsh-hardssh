@@ -1015,16 +1015,55 @@ describe('key/agent auth config (buildConnectConfig)', () => {
       .toThrow(/private key not found/)
   })
 
-  it('falls back to an OpenSSH default key before the agent', () => {
+    it('falls back to an OpenSSH default key before the agent', () => {
     process.env.SSH_AUTH_SOCK = '/tmp/agent.sock'
     const defaultKey = join(mkdtempSync(join(tmpdir(), 'dsh-default-key-')), 'id_ed25519')
     writeFileSync(defaultKey, '-----BEGIN OPENSSH PRIVATE KEY-----\nfake\n-----END OPENSSH PRIVATE KEY-----\n')
     const config = buildConnectConfig(entryWith({ kind: 'key' }), opts, undefined, { defaultKeyPath: () => defaultKey })
     expect(config.privateKey).toContain('OPENSSH PRIVATE KEY')
     // Key material outranks the agent; the agent stays as the next rung.
-    expect(config.authHandler).toEqual(['publickey', 'agent'])
+      expect(config.authHandler).toEqual(['publickey', 'agent'])
+    })
+
+    it('B3: a password host never loads a default private key (even an encrypted one)', () => {
+      process.env.SSH_AUTH_SOCK = '/tmp/agent.sock'
+      const defaultKey = join(mkdtempSync(join(tmpdir(), 'dsh-enc-default-')), 'id_ed25519')
+      writeFileSync(defaultKey, '-----BEGIN ENCRYPTED PRIVATE KEY-----\nfake\n-----END ENCRYPTED PRIVATE KEY-----\n')
+      const entry = { ...entryWith({ kind: 'key' }), auth: { kind: 'password' as const, password: 'pw' } }
+      const config = buildConnectConfig(entry, opts, undefined, { defaultKeyPath: () => defaultKey })
+      expect(config.privateKey).toBeUndefined()
+      expect(config.password).toBe('pw')
+    })
+
+    it('B3: an explicit but missing keyPath throws instead of silently using a default key', () => {
+      delete process.env.SSH_AUTH_SOCK
+      const defaultKey = join(mkdtempSync(join(tmpdir(), 'dsh-default-key-')), 'id_ed25519')
+      writeFileSync(defaultKey, '-----BEGIN OPENSSH PRIVATE KEY-----\nfake\n-----END OPENSSH PRIVATE KEY-----\n')
+      expect(() => buildConnectConfig(entryWith({ kind: 'key', keyPath: join(tmpdir(), 'no-such-key') }), opts, undefined, { defaultKeyPath: () => defaultKey }))
+        .toThrow(/private key not found/)
+    })
+
+    it('B3: an encrypted PKCS#8 default key is skipped when the agent can authenticate, else prompts', () => {
+      const dir2 = mkdtempSync(join(tmpdir(), 'dsh-pkcs8-default-'))
+      const defaultKey = join(dir2, 'id_ed25519')
+      writeFileSync(defaultKey, '-----BEGIN ENCRYPTED PRIVATE KEY-----\nfake\n-----END ENCRYPTED PRIVATE KEY-----\n')
+      process.env.SSH_AUTH_SOCK = '/tmp/agent.sock'
+      const skipped = buildConnectConfig(entryWith({ kind: 'key' }), opts, undefined, { defaultKeyPath: () => defaultKey })
+      expect(skipped.privateKey).toBeUndefined()
+      expect(skipped.agent).toBe('/tmp/agent.sock')
+      expect(skipped.authHandler).toEqual(['agent'])
+
+      delete process.env.SSH_AUTH_SOCK
+      expect(() => buildConnectConfig(entryWith({ kind: 'key' }), opts, undefined, { defaultKeyPath: () => defaultKey }))
+        .toThrow(NeedsPasswordError)
+
+      // With the passphrase supplied the encrypted default key is used.
+      const withPass = { ...entryWith({ kind: 'key' }), auth: { kind: 'key' as const, passphrase: 'pp' } }
+      const used = buildConnectConfig(withPass, opts, undefined, { defaultKeyPath: () => defaultKey })
+      expect(used.privateKey).toContain('ENCRYPTED PRIVATE KEY')
+      expect(used.passphrase).toBe('pp')
+    })
   })
-})
 
 describe('host-key algorithm whitelist (EngineOptions is the single source)', () => {
   it('applies EngineOptions.hostKeyAlgorithms to the real handshake', async () => {

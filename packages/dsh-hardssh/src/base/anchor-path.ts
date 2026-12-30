@@ -46,20 +46,49 @@ function trimTrailing(path: string, minimumLength: number): string {
   return path.slice(0, end)
 }
 
+function normalizeSegments(parts: readonly string[]): string[] {
+  const out: string[] = []
+  for (const part of parts) {
+    if (part === '' || part === '.') continue
+    if (part === '..') {
+      // Absolute paths cannot climb above their root; a relative prefix is
+      // dropped (lexical best effort — callers of containment checks pass
+      // absolute roots/paths).
+      if (out.length > 0) out.pop()
+      continue
+    }
+    out.push(part)
+  }
+  return out
+}
+
 /**
- * Comparison form for a LOCAL path used in containment checks that are not about
- * anchors: separators unified to `/`, trailing separators dropped, case folded
- * only for a drive-letter root (no OS guessing).
+ * Lexically normalized comparison form for a LOCAL path: separators unified to
+ * `/`, `.`/`..` resolved against the path root (never above it), trailing
+ * separators dropped, Windows drive letter lowercased. No `node:path` import —
+ * this module also enters the browser bundle.
  *
- * This is deliberately NOT `normalizeAnchorPath`: that one preserves the path's
- * own separator style (the fs seam must hand back the spelling the caller used)
- * and folds case for any Windows-shaped path. Keeping both rules in this module
- * makes the difference explicit instead of leaving a private copy in one seam.
+ * Without the `..` resolution, a path such as `~/.dsh/../.ssh/id_rsa` matched
+ * the `~/.dsh` local-root prefix and escaped into the local backend.
  * @param path - a local root or candidate path.
- * @returns the comparison form.
+ * @returns the comparison form (drive root as `c:/`, POSIX root as `/`).
  */
 export function normalizeComparisonPath(path: string): string {
-  return path.replace(/\\/g, '/').replace(/\/+$/, '')
+  const unified = path.replace(/\\/g, '/')
+  if (/^[a-zA-Z]:/.test(unified)) {
+    const drive = unified.slice(0, 2).toLowerCase()
+    const rest = normalizeSegments(unified.slice(2).split('/'))
+    return rest.length === 0 ? `${drive}/` : `${drive}/${rest.join('/')}`
+  }
+  if (unified.startsWith('//')) {
+    const rest = normalizeSegments(unified.slice(2).split('/'))
+    return `//${rest.join('/')}`
+  }
+  if (unified.startsWith('/')) {
+    const rest = normalizeSegments(unified.split('/'))
+    return rest.length === 0 ? '/' : `/${rest.join('/')}`
+  }
+  return normalizeSegments(unified.split('/')).join('/')
 }
 
 /**
@@ -73,8 +102,12 @@ export function isPathUnder(root: string | undefined, path: string): boolean {
   if (root === undefined || root === '') return false
   const r = normalizeComparisonPath(root)
   const p = normalizeComparisonPath(path)
-  const fold = /^[a-zA-Z]:\//.test(r)
+  const fold = /^[a-zA-Z]:/.test(r)
   const nr = fold ? r.toLowerCase() : r
   const np = fold ? p.toLowerCase() : p
-  return np === nr || np.startsWith(nr + '/')
+  if (np === nr) return true
+  // A root resolves to `c:/` (drive root) or `/` (POSIX root) or `//server/share`;
+  // a regular root gets a single trailing separator appended.
+  const prefix = nr.endsWith('/') ? nr : `${nr}/`
+  return np.startsWith(prefix)
 }

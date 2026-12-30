@@ -61,10 +61,12 @@ const MAX_NAME_LENGTH = 64
 const MAX_NAME_ENTRIES = 128
 
 /** Tokens that prefix the real command without changing its nature. */
-const WRAPPERS = new Set(['sudo', 'env', 'time', 'timeout', 'nohup', 'setsid', 'nice', 'exec', 'eval', 'bash', 'sh', 'zsh', 'ksh', 'dash', 'xargs', 'command'])
+const WRAPPERS = new Set(['sudo', 'env', 'time', 'nohup', 'setsid', 'nice', 'exec', 'eval', 'xargs', 'command'])
+/** Shells whose `-c` payload (or `-lc`/`-ec` combined flags) is the real command. */
+const SHELLS = new Set(['bash', 'sh', 'zsh', 'ksh', 'dash'])
 
-/** Short flags that take one value (used to skip `sudo -u foo` style arguments). */
-const VALUE_FLAGS = new Set(['-u', '-g', '-p', '-n', '-c', '-C', '-D', '-H', '-S', '-r', '-t', '-i', '-l', '-s', '-E', '-e'])
+/** Flags that take a SEPARATE value (booleans such as sudo -E/-H/-S/-i/-l/-s are absent). */
+const VALUE_FLAGS = new Set(['-u', '-g', '-p', '-C', '-h', '--user', '--group', '--prompt', '--chdir', '--host'])
 
 /** Split a command line into independent command segments (`&& || ; |` + newlines). */
 export function segmentCommands(command: string): string[] {
@@ -81,30 +83,85 @@ export function segmentCommands(command: string): string[] {
  *
  * @returns the basename, or undefined when the segment names no command.
  */
-export function commandName(segment: string): string | undefined {
-  let rest = segment.trim()
-  // Unwrap shell -c quoting first (bash -c "python x.py" / sh -c 'Rscript a.R').
-  const shellC = /^(bash|sh|zsh|ksh|dash)\s+-c\s+(.*)$/.exec(rest)
-  if (shellC !== null) {
-    const payload = shellC[2]!.trim()
-    const quoted = /^(["'])([\s\S]*)\1$/.exec(payload)
-    rest = quoted === null ? payload.replace(/^["']+|["']+$/g, '') : quoted[2]!
+/** Split a command line into tokens, keeping simple quoted strings together. */
+function splitTokens(text: string): string[] {
+  const tokens: string[] = []
+  let current = ''
+  let quote: string | undefined
+  for (const ch of text) {
+    if (quote !== undefined) {
+      if (ch === quote) quote = undefined
+      else current += ch
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      continue
+    }
+    if (/\s/.test(ch)) {
+      if (current !== '') {
+        tokens.push(current)
+        current = ''
+      }
+      continue
+    }
+    current += ch
   }
-  const tokens = rest.split(/\s+/).filter(token => token.length > 0)
-  for (let index = 0; index < tokens.length && index < 16; index += 1) {
+  if (current !== '') tokens.push(current)
+  return tokens
+}
+
+export function commandName(segment: string): string | undefined {
+  let tokens = splitTokens(segment.trim())
+  let index = 0
+  let unwraps = 0
+  while (index < tokens.length && index < 32 && unwraps < 16) {
     const token = tokens[index]!
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) continue // env assignment
-    if (WRAPPERS.has(token)) {
+    if (token === '') { index += 1; continue }
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) { index += 1; continue } // env assignment
+    const base = token.replace(/^.*\//, '')
+    if (SHELLS.has(base)) {
+      index += 1
+      let hasC = false
+      while (index < tokens.length && tokens[index]!.startsWith('-')) {
+        const flag = tokens[index]!
+        index += 1
+        if (flag === '-o' || flag === '+o') { index += 1; continue }
+        if (/^-[A-Za-z]*c/.test(flag) || flag === '--command') hasC = true
+      }
+      if (hasC) {
+        const payload = tokens[index]
+        if (payload === undefined) return undefined
+        // Unwrap the script argument and keep peeling wrappers inside it.
+        tokens = splitTokens(payload)
+        index = 0
+        unwraps += 1
+      }
+      // Without -c, `bash script.sh` names the script as the effective command.
+      continue
+    }
+    if (base === 'timeout') {
       index += 1
       while (index < tokens.length && tokens[index]!.startsWith('-')) {
         const flag = tokens[index]!
         index += 1
-        if (VALUE_FLAGS.has(flag)) index += 1 // consume the flag's value
+        if (flag === '-k' || flag === '-s' || flag === '--kill-after' || flag === '--signal') index += 1
       }
-      index -= 1
+      // `timeout 60 python …`: skip the duration that follows the options.
+      if (index < tokens.length) index += 1
       continue
     }
-    return token.replace(/^.*\//, '')
+    if (WRAPPERS.has(base)) {
+      index += 1
+      while (index < tokens.length && tokens[index]!.startsWith('-')) {
+        const flag = tokens[index]!
+        if (flag === '--') { index += 1; break }
+        index += 1
+        if (VALUE_FLAGS.has(flag)) index += 1
+      }
+      continue
+    }
+    return base
   }
   return undefined
 }
@@ -143,9 +200,10 @@ function validateNameList(name: 'denyCommands' | 'allowCommands', value: unknown
   for (const entry of value) {
     if (typeof entry !== 'string') return `commandPolicy.${name} must be an array of command names`
     const token = entry.trim()
-    if (token === '') return `commandPolicy.${name} entries must be non-empty command names`
+    // Blank lines and `#` comments are ignored, matching compile().
+    if (token === '' || token.startsWith('#')) continue
     if (token.length > MAX_NAME_LENGTH) return `commandPolicy.${name} entries must be at most ${MAX_NAME_LENGTH} characters`
-    if (/[\s/]/.test(token) || token.startsWith('#')) {
+    if (/[\s/]/.test(token)) {
       return `commandPolicy.${name} entry is not a plain command name (no spaces/slashes, no '# comments'): ${token}`
     }
   }

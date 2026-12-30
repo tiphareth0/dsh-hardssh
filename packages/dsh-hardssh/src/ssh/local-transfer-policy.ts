@@ -7,7 +7,7 @@
  * stored on the invoking Agent's immutable SessionHeader.
  */
 
-import { existsSync, realpathSync, statSync } from 'node:fs'
+import { lstatSync, readlinkSync, realpathSync, statSync } from 'node:fs'
 import { basename, dirname, isAbsolute, relative, resolve } from 'node:path'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 
@@ -22,17 +22,42 @@ function fail(path: string, root: string): never {
   throw new Error(`local transfer path '${path}' is outside the invoking session workspace '${root}'`)
 }
 
-/** Canonicalize a not-yet-existing destination through its nearest existing
- * ancestor, preserving the suffix beneath that canonical ancestor. */
-function canonicalFuturePath(path: string): string {
-  const suffix: string[] = [basename(path)]
-  let cursor = dirname(path)
+/**
+ * Canonicalize a possibly-missing destination through its nearest existing
+ * ancestor AND resolve dangling symlinks along the way.
+ *
+ * `existsSync` follows links via `stat`, so a dangling symlink returns false
+ * and the old canonicalFuturePath only normalized the parent — a download then
+ * wrote through the link outside the workspace. lstat/readlink catch it.
+ * @param targetPath - absolute local path to canonicalize.
+ * @param depth - symlink recursion depth (guards loops).
+ * @returns the canonical absolute path.
+ */
+function canonicalizeLocalTarget(targetPath: string, depth = 0): string {
+  if (depth > 40) {
+    throw Object.assign(new Error(`too many levels of symbolic links resolving '${targetPath}'`), { code: 'ELOOP' })
+  }
+  let cursor = resolve(targetPath)
+  const suffix: string[] = []
   for (;;) {
-    if (existsSync(cursor)) {
+    try {
       return resolve(realpathSync.native(cursor), ...suffix)
+    } catch {
+      // ENOENT/ENOTDIR, or a dangling symlink: inspect the entry itself.
+    }
+    let linkTarget: string | undefined
+    try {
+      if (lstatSync(cursor).isSymbolicLink()) linkTarget = readlinkSync(cursor)
+    } catch {
+      // The entry is genuinely absent: keep walking up.
+    }
+    if (linkTarget !== undefined) {
+      const resolvedTarget = resolve(dirname(cursor), linkTarget)
+      const base = canonicalizeLocalTarget(resolvedTarget, depth + 1)
+      return suffix.length === 0 ? base : resolve(base, ...suffix)
     }
     const parent = dirname(cursor)
-    if (parent === cursor) throw new Error(`cannot resolve an existing parent for local destination '${path}'`)
+    if (parent === cursor) return resolve(cursor, ...suffix)
     suffix.unshift(basename(cursor))
     cursor = parent
   }
@@ -75,7 +100,7 @@ export function secureLocalTransferPath(
     }
     if (!statSync(canonical).isFile()) throw new Error(`local upload source '${localPath}' is not a regular file`)
   } else {
-    canonical = existsSync(requested) ? realpathSync.native(requested) : canonicalFuturePath(requested)
+    canonical = canonicalizeLocalTarget(requested)
   }
 
   if (outside(root, canonical)) fail(localPath, root)

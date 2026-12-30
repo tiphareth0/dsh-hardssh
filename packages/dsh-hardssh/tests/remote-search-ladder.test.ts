@@ -169,3 +169,30 @@ describe('search ladder — POSIX rung', () => {
     expect(fake.commands[0]).toContain('grep -rInEZ')
   })
 })
+
+describe('GNU grep -nZ output parsing (B2)', () => {
+  it('parses file\\0line:content records and continuation lines', async () => {
+    const fake = new FakeEngine()
+    fake.onUnknownCommand = () => wrapped('src/a.ts' + String.fromCharCode(0) + '42:const x = 1\nsrc/b:weird.ts' + String.fromCharCode(0) + '7:hello\n:8:second\n', 0)
+    const result = await service(fake, GNU).grep(target, 'const')
+    expect(result.backend).toBe('find-grep')
+    expect(result.lines).toEqual([
+      'src/a.ts:42:const x = 1',
+      'src/b:weird.ts:7:hello',
+      'src/b:weird.ts:8:second',
+    ])
+    for (const line of result.lines) {
+      expect(line).toMatch(/^(.*?):(\d+):(.*)$/s)
+    }
+  })
+})
+
+describe('B7 glob .. escape', () => {
+  it('anchors find at the workspace root for ../../etc/*', async () => {
+    const fake = new FakeEngine()
+    fake.onUnknownCommand = () => wrapped('', 0)
+    await service(fake, GNU).glob(target, '../../etc/*')
+    expect(fake.commands[0]).toContain("find '/srv/app'")
+    expect(fake.commands[0]).not.toContain('find \'/srv/etc')
+  })
+})

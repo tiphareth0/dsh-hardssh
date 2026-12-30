@@ -179,10 +179,18 @@ export class SftpSearchService {
         // Reserve the window BEFORE the read, so concurrent readers can never
         // exceed the total byte budget; refund whatever the file did not need
         // (the reservation is synchronous, the read is not).
-        const allowed = Math.min(limits.maxFileBytes, budget)
-        budget -= allowed
-        const { content } = await this.engine.readFile(alias, path, allowed, limits.signal)
-        budget += allowed - content.length
+          const allowed = Math.min(limits.maxFileBytes, budget)
+          budget -= allowed
+          let content: Buffer
+          try {
+            ({ content } = await this.engine.readFile(alias, path, allowed, limits.signal))
+          } catch (error: unknown) {
+            // Refund the pre-reserved budget when the read itself failed.
+            budget += allowed
+            if (limits.signal?.aborted === true) throw error
+            return found
+          }
+          budget += allowed - content.length
         if (content.subarray(0, BINARY_SAMPLE_BYTES).includes(0)) return found
         const text = new TextDecoder('utf-8', { fatal: true }).decode(content)
         const lines = text.split('\n')
@@ -223,10 +231,18 @@ export class SftpSearchService {
     while (queue.length > 0 && !stopped) {
       assertSearchable(limits.signal, deadline, limits.timeoutMs)
       const batch = queue.splice(0, Math.max(1, limits.concurrency))
-      const listings = await Promise.all(batch.map(async (dir) => ({
-        dir,
-        entries: await this.engine.ls(alias, dir.path, limits.signal),
-      })))
+        const listings = await Promise.all(batch.map(async (dir) => {
+          try {
+            return { dir, entries: await this.engine.ls(alias, dir.path, limits.signal) }
+          } catch (error: unknown) {
+            // One unreadable directory must not abort the whole traversal.
+            if (limits.signal?.aborted === true) throw error
+            // The ROOT itself being unreadable is a real failure (caller gave
+            // a bad root / no permission), not an empty match set.
+            if (dir.path === root) throw error
+            return { dir, entries: [] }
+          }
+        }))
 
       for (const { dir, entries } of listings) {
         for (const entry of entries) {

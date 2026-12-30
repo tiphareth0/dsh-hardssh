@@ -140,3 +140,16 @@ describe('secureLocalTransferPath — source requirements', () => {
       .toThrow(/is not a regular file/)
   })
 })
+
+describe('B6: dangling symlink download escape', () => {
+  it('refuses to download through a dangling symlink pointing outside the workspace', () => {
+    const link = join(root, 'escape-link')
+    try {
+      symlinkSync(join(outside, 'pwn.txt'), link, 'file')
+    } catch {
+      return // symlink privilege unavailable on this machine
+    }
+    expect(() => secureLocalTransferPath(runContext(root), link, 'download-destination'))
+      .toThrow(/outside the invoking session workspace/)
+  })
+})

@@ -86,11 +86,14 @@ export function wrapCommandWithServerBudget(command: string, budgetMs: number): 
   // `true` (instant), then fall back to `-s KILL`, which 8.4, busybox and BSD
   // `timeout` all understand. The trade-off is documented: the fallback kills
   // hard at the deadline instead of allowing the 2 s SIGTERM grace.
-  return 'if command -v timeout >/dev/null 2>&1; then '
-    + `if timeout -k ${SERVER_KILL_GRACE_SECONDS} 0 true >/dev/null 2>&1; then ${killAfter}; `
-    + `else ${hardKill}; fi; `
-    + `else ${command}; fi`
-}
+    return 'if command -v timeout >/dev/null 2>&1; then '
+      + `if timeout -k ${SERVER_KILL_GRACE_SECONDS} 0 true >/dev/null 2>&1; then ${killAfter}; `
+      + `else ${hardKill}; fi; `
+      // The fallback branch is separated by newlines: a command ending in a
+      // `# comment` (or any command without a trailing newline) would otherwise
+      // comment out the appended `; fi` and make the whole script a syntax error.
+      + `else\n${command}\nfi`
+  }
 
 // Public surface kept on this path: these declarations live in the connection
 // component (single source of truth) and are re-exported here so every

@@ -61,17 +61,19 @@ describe('search bridge recognition', () => {
     expect(isClientSearchHelperPath('rg')).toBe(false)
     expect(isClientSearchHelperPath('/usr/bin/grep')).toBe(false)
 
-    expect(parseRgInvocation(globArgv('src/**/*.ts', 'src'))).toEqual({
-      mode: 'files',
-      globs: ['src/**/*.ts'],
-      path: 'src',
-    })
-    expect(parseRgInvocation(grepArgv('const\\s+x', { include: '*.ts', path: 'src' }))).toEqual({
-      mode: 'json',
-      globs: ['*.ts'],
-      pattern: 'const\\s+x',
-      path: 'src',
-    })
+  expect(parseRgInvocation(globArgv('src/**/*.ts', 'src'))).toMatchObject({
+  mode: 'files',
+  globs: ['src/**/*.ts'],
+  path: 'src',
+  paths: ['src'],
+  })
+  expect(parseRgInvocation(grepArgv('const\\s+x', { include: '*.ts', path: 'src' }))).toMatchObject({
+  mode: 'json',
+  globs: ['*.ts'],
+  pattern: 'const\\s+x',
+  path: 'src',
+  paths: ['src'],
+  })
     // VCS excludes are negated globs: ignored, the ladder skips those dirs.
     expect(parseRgInvocation(globArgv('**/*.log'))?.globs).toEqual(['**/*.log'])
   })
@@ -274,5 +276,52 @@ describe('search bridge rungs', () => {
     h.engine.redact = (text: string) => text.replaceAll('hunter2', '***')
     const handle = h.spawner.spawn(h.spec())
     expect(await stdoutOf(handle)).toBe('/srv/app/secret-***.ts\n')
+  })
+})
+
+describe('B7 search-bridge hardening', () => {
+  it('refuses rg --files -- . /etc (second positional outside the root)', async () => {
+    const h = harness({ rgOnHost: true })
+    const handle = h.spawner.spawn(h.spec({ argv: [RG_EXE, '--no-config', '--files', '--', '.', '/etc'] }))
+    await handle.done
+    expect(h.forward).not.toHaveBeenCalled()
+    expect(handle.collected.stderr?.readFrom(0).text ?? '').toContain('outside the workspace root')
+  })
+
+  it('rewrites every positional path to its confined relative spelling before forwarding', async () => {
+    const h = harness({ rgOnHost: true })
+    const handle = h.spawner.spawn(h.spec({ argv: [RG_EXE, '--no-config', '--files', '--', '.', 'src'] }))
+    await stdoutOf(handle)
+    const forwarded = h.forward.mock.calls[0]![0] as SubprocessSpawnSpec
+    expect(forwarded.argv).toEqual(['rg', '--no-config', '--files', '--', '.', 'src'])
+    const abs = h.spawner.spawn(h.spec({ argv: [RG_EXE, '--no-config', '--files', '--', '/srv/app/src'] }))
+    await stdoutOf(abs)
+    const forwarded2 = h.forward.mock.calls[1]![0] as SubprocessSpawnSpec
+    expect(forwarded2.argv.at(-1)).toBe('src')
+  })
+
+  it('forwards pipe-mode output to the exposed streams', async () => {
+    const h = harness({ rgOnHost: true })
+    const { PassThrough } = await import('node:stream')
+    const fwdOut = new PassThrough(); const fwdErr = new PassThrough()
+    let resolveDone!: (outcome: { exitCode: number; signal: null }) => void
+    const done = new Promise<{ exitCode: number; signal: null }>((resolve) => { resolveDone = resolve })
+    h.forward.mockImplementation(() => ({
+      stdout: fwdOut, stderr: fwdErr, stdin: undefined, collected: {}, pid: -1,
+      done,
+      terminate() {}, waitForExit: async () => true,
+    }) as unknown as SubprocessHandle)
+    const handle = h.spawner.spawn(h.spec({ stdio: { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' } }))
+    expect(handle.stdout).toBeDefined()
+    const chunks: Buffer[] = []
+    handle.stdout!.on('data', (c: Buffer) => chunks.push(Buffer.from(c)))
+    // Let perform() reach the forward step and attach the pipe before writing.
+    await new Promise(resolve => setImmediate(resolve))
+    fwdOut.write('hello\n'); fwdOut.end()
+    await new Promise(resolve => setImmediate(resolve))
+    resolveDone({ exitCode: 0, signal: null })
+    await handle.done
+    await new Promise(resolve => setImmediate(resolve))
+    expect(Buffer.concat(chunks).toString()).toBe('hello\n')
   })
 })

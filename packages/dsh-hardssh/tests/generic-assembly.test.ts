@@ -1,15 +1,15 @@
 /**
  * Phase 4+5+7 assembly tests for the single production runtime:
  * 1. the generic startup migration is idempotent and aborts on same-id
- *    conflicts, a corrupt generic ledger fails closed (no silent local
- *    fallback) — at the boot gate AND at the fs seam,
+ *    conflicts; a corrupt generic ledger is quarantined (preserved aside), a
+ *    marked deployment with nothing to recover from still fails closed,
  * 2. the generic fs + subprocess seams resolve the same cwd to the same
  *    workspace connection, fail closed for unowned anchors and after a
  *    removed workspace, and stay local for everything else (fake engine only),
  * 3. the unready-routing gate refuses an anchor-root cwd (B-01).
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname, sep } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -166,7 +166,8 @@ describe('generic startup (migration + initialize)', () => {
     expect(core.isReady()).toBe(false)
   })
 
-  it('fails closed on a corrupt generic ledger: boot rejects and the store/fs seam refuse instead of falling back local', async () => {    const dir = mkdtempSync(join(tmpdir(), 'generic-boot-corrupt-'))
+  it('quarantines a corrupt generic ledger before first-boot migration and re-imports from legacy', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'generic-boot-corrupt-'))
     const legacyPath = join(dir, 'legacy.json')
     const genericPath = join(dir, 'index.json')
     writeFileSync(legacyPath, '[]', 'utf8')
@@ -184,19 +185,19 @@ describe('generic startup (migration + initialize)', () => {
     providers.register(createSshWorkspaceProvider(asSshEngine(new FakeEngine()), ctx))
     const core = new DefaultWorkspaceCore(new WorkspaceLedger(genericPath, sshAnchorRoot), providers)
     const boot = bootstrapGenericWorkspaceCore(core, { legacyPath, genericPath })
-    await expect(boot).rejects.toThrow()
-    expect(core.isReady()).toBe(false)
-    // The corrupt file is never overwritten by a silent "empty" conversion.
-    expect(readFileSync(genericPath, 'utf8')).toBe(before)
+    await expect(boot).resolves.toBeUndefined()
+    expect(core.isReady()).toBe(true)
+    // The damaged bytes are preserved aside, never overwritten in place.
+    const corrupt = readdirSync(dir).filter(name => name.startsWith('index.json.corrupt-'))
+    expect(corrupt).toHaveLength(1)
+    expect(readFileSync(join(dir, corrupt[0]!), 'utf8')).toBe(before)
+    // The legacy source (empty) re-import is a no-op: no new ledger file is
+    // synthesised, and an absent ledger reads as an empty workspace set.
+    expect(existsSync(genericPath)).toBe(false)
 
-    // The workspace store (routes/tools) fails closed through its gate.
     const store = new GenericWorkspaceStore(core, boot, sshAnchorRoot)
-    await expect(store.list()).rejects.toThrow()
-
-    // The fs seam fails closed for a cwd under the reserved anchor root while
-    // the core is unready — a silent local fallback here would operate a bound
-    // remote workspace's files on the host.
-    expect(() => genericFsWorldFor(core, anchor, [sshAnchorRoot])).toThrow(/not ready/)
+    await expect(store.list()).resolves.toEqual([])
+    await core.closeAll()
   })
 })
 
@@ -663,6 +664,36 @@ describe('cutover marker vs a missing ledger (P0-2)', () => {
     expect(report.restoredRecordCount).toBe(1)
     expect(report.markerRecordCount).toBe(1)
     await boot.closeAll()
+  })
+
+  it('fails closed on a corrupt ledger when the marker records workspaces and nothing can restore them', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'generic-corrupt-unrecoverable-'))
+    const legacyPath = join(dir, 'legacy.json')
+    const genericPath = join(dir, 'index.json')
+    const reportPath = join(dir, 'migration-report.json')
+    writeFileSync(reportPath, JSON.stringify({
+      schemaVersion: 1,
+      mode: 'generic',
+      status: 'migrated',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      sourceDigest: '0'.repeat(64),
+      targetDigest: '0'.repeat(64),
+      recordCount: 1,
+      ids: ['lost'],
+      differences: [],
+    }), 'utf8')
+    writeFileSync(genericPath, '{broken', 'utf8')
+    const before = readFileSync(genericPath, 'utf8')
+
+    const boot = reboot(genericPath)
+    await expect(bootstrapGenericWorkspaceCore(boot, { legacyPath, genericPath, reportPath }))
+      .rejects.toThrow(/refusing to start with a reduced workspace set/u)
+    expect(boot.isReady()).toBe(false)
+    // Corrupt bytes are kept aside; no half-written ledger is left in place.
+    const corrupt = readdirSync(dir).filter(name => name.startsWith('index.json.corrupt-'))
+    expect(corrupt).toHaveLength(1)
+    expect(readFileSync(join(dir, corrupt[0]!), 'utf8')).toBe(before)
+    expect(existsSync(genericPath)).toBe(false)
   })
 
   it('keeps an existing but EMPTY ledger authoritative (deleting every workspace is a real intent)', async () => {

@@ -303,3 +303,13 @@ describe('capability probe lifecycle', () => {
     expect(h.calls).toHaveLength(5)
   })
 })
+
+describe('capability probe command (B1)', () => {
+  it('keeps the marker on its own line so the probe is not commented out', () => {
+    const command = capabilityProbeCommand()
+    const firstLine = command.split('\n')[0]
+    expect(firstLine).toBe(CAPABILITY_PROBE_MARKER)
+    expect(command.split('\n')[1]).toContain("printf 'uname")
+    expect(command).not.toContain(`${CAPABILITY_PROBE_MARKER};`)
+  })
+})

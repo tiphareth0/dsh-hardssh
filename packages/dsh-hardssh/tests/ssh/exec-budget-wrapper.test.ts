@@ -10,6 +10,7 @@
 import { describe, expect, it } from 'vitest'
 import { wrapCommandWithServerBudget } from '../../src/ssh/engine.ts'
 import { unwrapServerBudget } from './helpers/ssh-server.ts'
+import { capabilityProbeCommand } from '../../src/ssh/capabilities/service.ts'
 
 describe('server-side exec budget', () => {
   it('leaves the command untouched when there is no positive budget', () => {
@@ -25,7 +26,7 @@ describe('server-side exec budget', () => {
     expect(wrapped).toContain('timeout -k 2 3 "${SHELL:-/bin/sh}" -c ')
     expect(wrapped).toContain('command -v timeout >/dev/null 2>&1')
     expect(wrapped.startsWith('if command -v timeout')).toBe(true)
-    expect(wrapped.endsWith('; else echo hi; fi')).toBe(true)
+    expect(wrapped.endsWith('else\necho hi\nfi')).toBe(true)
   })
 
   it('probes -k support and falls back to -s KILL on coreutils < 8.5', () => {
@@ -57,5 +58,21 @@ describe('server-side exec budget', () => {
     const wrapped = wrapCommandWithServerBudget('sleep 30', 1_000)
     expect(unwrapServerBudget(wrapped)).toBe('sleep 30')
     expect(wrapped).toContain('timeout')
+  })
+})
+
+describe('server-budget wrapper newline safety (B1)', () => {
+  it('separates the fallback branch with newlines so a trailing comment cannot eat fi', () => {
+    const command = 'echo ok # trailing comment'
+    const wrapped = wrapCommandWithServerBudget(command, 4_000)
+    expect(wrapped).toContain('else\n')
+    expect(wrapped.endsWith(`else\n${command}\nfi`)).toBe(true)
+    expect(wrapped).not.toContain(`${command}; fi`)
+  })
+
+  it('wraps the real capability probe with a valid else/fi layout', () => {
+    const wrapped = wrapCommandWithServerBudget(capabilityProbeCommand(), 4_000)
+    expect(wrapped.endsWith('\nfi')).toBe(true)
+    expect(unwrapServerBudget(wrapped)).toBe(capabilityProbeCommand())
   })
 })

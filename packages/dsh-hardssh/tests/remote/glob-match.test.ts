@@ -51,3 +51,12 @@ describe('glob matching', () => {
     expect(globLiteralPrefix('/src/*.ts')).toBe('src')
   })
 })
+
+describe('B7 globLiteralPrefix traversal', () => {
+  it('stops the literal prefix before dot segments', () => {
+    expect(globLiteralPrefix('../../etc/*')).toBe('')
+    expect(globLiteralPrefix('src/../etc/*')).toBe('src')
+    // './src/*.ts' splits into ['.', 'src', '*.ts']: the leading '.' stops the prefix.
+    expect(globLiteralPrefix('./src/*.ts')).toBe('')
+  })
+})

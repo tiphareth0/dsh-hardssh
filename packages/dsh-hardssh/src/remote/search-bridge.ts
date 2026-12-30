@@ -61,16 +61,20 @@ export function searchBridgeRefusal(exe: string): Error {
 }
 
 /** One recognised ripgrep invocation issued by the model-facing search tools. */
-export interface RgInvocation {
+  export interface RgInvocation {
   /** `--files` (a file-name listing) or `--json` (a content search). */
   mode: 'files' | 'json'
   /** Positive `--glob` patterns; negated ones (VCS excludes) are ignored here. */
   globs: string[]
   /** `--regexp` pattern (json mode). */
   pattern?: string
-  /** Search root positional (after `--`), relative to the spawn cwd when not absolute. */
-  path?: string
-}
+    /** Search root positional (after `--`), relative to the spawn cwd when not absolute. */
+    path?: string
+    /** EVERY positional argument (paths); each must be confined to the workspace root. */
+    paths: string[]
+    /** Indexes of those positional tokens inside the original argv. */
+    pathIndexes: number[]
+  }
 
 /** Flags that never consume a following argument. */
 const NO_VALUE_FLAGS = new Set(['--no-config', '--hidden', '--no-ignore', '--files', '--json', '--follow', '--text'])
@@ -94,16 +98,18 @@ export function parseRgInvocation(argv: readonly string[]): RgInvocation | undef
   let mode: RgInvocation['mode'] | undefined
   let pattern: string | undefined
   const globs: string[] = []
-  let path: string | undefined
-  let afterSeparator = false
+    const paths: string[] = []
+    const pathIndexes: number[] = []
+    let afterSeparator = false
 
   for (let index = 1; index < argv.length; index += 1) {
     const token = argv[index]!
-    if (token === '') return undefined
-    if (afterSeparator) {
-      if (path === undefined) path = token
-      continue
-    }
+      if (token === '') return undefined
+      if (afterSeparator) {
+        paths.push(token)
+        pathIndexes.push(index)
+        continue
+      }
     if (token === '--') {
       afterSeparator = true
       continue
@@ -142,14 +148,25 @@ export function parseRgInvocation(argv: readonly string[]): RgInvocation | undef
       // An unknown bare flag may consume the next token: stop recognising.
       return undefined
     }
-    if (path === undefined) path = token
-  }
+      // Any remaining positional token is a path: json mode always carries its
+      // pattern through --regexp/-e above, and files mode has no pattern.
+      paths.push(token)
+      pathIndexes.push(index)
+    }
 
   if (mode === undefined) return undefined
   if (mode === 'json' && pattern === undefined) return undefined
   if (mode === 'files' && globs.length > 1) return undefined
-  return { mode, globs, ...(pattern === undefined ? {} : { pattern }), ...(path === undefined ? {} : { path }) }
-}
+    const first = paths[0]
+    return {
+      mode,
+      globs,
+      ...(pattern === undefined ? {} : { pattern }),
+      ...(first === undefined ? {} : { path: first }),
+      paths,
+      pathIndexes,
+    }
+  }
 
 /** Confine one search root to the workspace root (fail closed when outside). */
 export function confineSearchRoot(remoteRoot: string, path: string | undefined, sessionCwd?: string): string {
@@ -354,18 +371,35 @@ export class SshSearchBridgeHandle implements SubprocessHandle {
       throw new Error('subprocess-ssh: not in remote mode — switch the GUI to SSH mode first')
     }
     if (state.remoteRoot === undefined) throw new Error('subprocess-ssh: remote workspace root is not set')
-    const root = confineSearchRoot(state.remoteRoot, this.invocation.path, this.spec.cwd)
+    const remoteRootValue: string = state.remoteRoot
+    const workspaceRoot = confineSearchRoot(remoteRootValue, undefined, this.spec.cwd)
+    // Validate EVERY positional path argument; a second path (e.g. `-- . /etc`)
+    // must never reach the remote rg unvalidated.
+    const confinedPaths = this.invocation.paths.map(path => confineSearchRoot(remoteRootValue, path, this.spec.cwd))
+    const root = confinedPaths[0] ?? workspaceRoot
 
     // Prefer running the IDENTICAL argv on a host that has ripgrep: the native
     // tool layer then formats real rg output (paths, ordering, caps and all).
     const capabilities = await this.deps.engine.capabilities(state.alias, this.spec.signal)
     if (this.abort.signal.aborted) throw new Error('emulated search aborted')
     if (capabilities.rg.available) {
+      // Replace every positional path with its canonical, confined relative
+      // spelling (relative to the workspace root, which is the remote spawn cwd).
+      const argv = [...(this.spec.argv ?? [])]
+      argv[0] = 'rg'
+      this.invocation.pathIndexes.forEach((index, position) => {
+        const relative = posix.relative(workspaceRoot, confinedPaths[position]!)
+        argv[index] = relative === '' ? '.' : relative
+      })
       const forwarded = this.deps.forward({
         ...this.spec,
-        argv: ['rg', ...(this.spec.argv ?? []).slice(1)],
+        argv,
       })
       this.active = forwarded
+      // Pipe-mode callers read the exposed PassThrough streams; the forwarded
+      // run has its own streams, so bridge them (previously they stayed empty).
+      if (this.stdout !== undefined && forwarded.stdout !== undefined) forwarded.stdout.pipe(this.stdout)
+      if (this.stderr !== undefined && forwarded.stderr !== undefined) forwarded.stderr.pipe(this.stderr)
       if (this.abort.signal.aborted) forwarded.terminate()
       return await forwarded.done
     }

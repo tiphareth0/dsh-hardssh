@@ -303,3 +303,49 @@ describe('Vault credential surface (P1-3)', () => {
     }
   })
 })
+describe('Vault B4 fixes', { timeout: 60_000 }, () => {
+  it('escalates the lockout backoff after the first lockout expires', async () => {
+    const { vault, path } = tempVault()
+    await vault.unlock(PASSWORD)
+    vault.lock()
+    for (let i = 0; i < 5; i += 1) {
+      await expect(vault.unlock('wrong-password')).rejects.toBeInstanceOf(i === 4 ? VaultLockoutError : VaultAuthError)
+    }
+    const raw = JSON.parse(readFileSync(path, 'utf8')) as { meta: { attempts: number; lockedUntil: number } }
+    expect(raw.meta.attempts).toBe(5)
+    expect(raw.meta.lockedUntil).toBeGreaterThan(Date.now())
+    // Simulate the first 30s lockout expiring.
+    raw.meta.lockedUntil = Date.now() - 1
+    writeFileSync(path, JSON.stringify(raw, null, 2))
+    const second = new Vault(path)
+    let caught: unknown
+    try { await second.unlock('wrong-password') } catch (error) { caught = error }
+    expect(caught).toBeInstanceOf(VaultLockoutError)
+    const retryAfter = (caught as VaultLockoutError).retryAfterMs
+    expect(retryAfter).toBeGreaterThan(55_000)
+    expect(retryAfter).toBeLessThanOrEqual(60_000)
+    expect((JSON.parse(readFileSync(path, 'utf8')) as { meta: { attempts: number } }).meta.attempts).toBe(6)
+  })
+
+  it('lock() during an in-flight unlock leaves the vault locked', async () => {
+    const { vault, path } = tempVault()
+    await vault.unlock(PASSWORD)
+    vault.lock()
+    const second = new Vault(path)
+    const pending = second.unlock(PASSWORD)
+    await new Promise(resolve => setTimeout(resolve, 10))
+    second.lock()
+    await expect(pending).rejects.toBeInstanceOf(VaultLockedError)
+    expect(second.status().locked).toBe(true)
+  })
+
+  it('redact replaces longer secrets before shorter prefixes', async () => {
+    const { vault } = tempVault()
+    await vault.unlock(PASSWORD)
+    const short = await vault.store('host.password', 'short-alias', 'abc')
+    const long = await vault.store('host.password', 'long-alias', 'abcdef')
+    await vault.reveal(short)
+    await vault.reveal(long)
+    expect(vault.redact('token=abcdef and abc')).toBe('token=[REDACTED] and [REDACTED]')
+  })
+})

@@ -90,27 +90,25 @@ describe('buildConnectConfig authentication order', () => {
     expect(config.authHandler).toEqual(['publickey'])
   })
 
-  it('falls back to the default key when the configured one is missing', () => {
-    delete process.env.SSH_AUTH_SOCK
-    const configured = join(tempDir(), 'not-delivered-yet')
-    const config = buildConnectConfig(entry({ kind: 'key', keyPath: configured }), OPTIONS)
-    const fallback = defaultPrivateKeyPath()
-    if (fallback === undefined) {
-      // A machine without default keys must fail loudly instead of silently
-      // authenticating as nobody.
-      expect(() => buildConnectConfig(entry({ kind: 'key', keyPath: configured }), OPTIONS)).toThrow()
-      return
-    }
-    expect(config.privateKey).toBeDefined()
-    expect(config.authHandler).toEqual(['publickey'])
-  })
+    it('refuses to fall back to a default key when the configured one is missing', () => {
+      delete process.env.SSH_AUTH_SOCK
+      const configured = join(tempDir(), 'not-delivered-yet')
+      const fallback = keyFile()
+      // The fallback seam proves the default key WOULD be readable; it must
+      // still be ignored for an explicit keyPath.
+      expect(() => buildConnectConfig(entry({ kind: 'key', keyPath: configured }), OPTIONS, undefined, {
+        defaultKeyPath: () => fallback,
+      })).toThrow(/private key not found/u)
+    })
 
-  it('does not leak the configured passphrase onto the fallback key', () => {
-    delete process.env.SSH_AUTH_SOCK
-    const configured = join(tempDir(), 'missing-key')
-    const config = buildConnectConfig(entry({ kind: 'key', keyPath: configured, passphrase: 'secret' }), OPTIONS)
-    if (defaultPrivateKeyPath() !== undefined) expect(config.passphrase).toBeUndefined()
-  })
+    it('rejects a missing explicit key even when the configured passphrase and a default key exist', () => {
+      delete process.env.SSH_AUTH_SOCK
+      const configured = join(tempDir(), 'missing-key')
+      const fallback = keyFile()
+      expect(() => buildConnectConfig(entry({ kind: 'key', keyPath: configured, passphrase: 'secret' }), OPTIONS, undefined, {
+        defaultKeyPath: () => fallback,
+      })).toThrow(/private key not found/u)
+    })
 
   it('keeps the passphrase for the key it belongs to', () => {
     const keyPath = keyFile()

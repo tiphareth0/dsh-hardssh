@@ -41,7 +41,8 @@ describe('command policy validation', () => {
     expect(validateCommandPolicy({ deny: [], denyCommands: ['python/py', 'a b'] })).toMatch(/plain command name/)
     expect(validateCommandPolicy({ deny: [], denyCommands: ['python'] })).toBeUndefined()
     expect(validateCommandPolicy({ deny: [], allowCommands: ['sbatch'] })).toBeUndefined()
-    expect(validateCommandPolicy({ deny: [], allowCommands: ['# comment'] })).toMatch(/plain command name/)
+    // Blank lines and `#` comment lines are ignored, matching compile().
+    expect(validateCommandPolicy({ deny: [], allowCommands: ['# comment', ''] })).toBeUndefined()
     expect(validateCommandPolicy({ deny: [], denyCommands: Array.from({ length: 129 }, () => 'a') })).toMatch(/at most 128/)
   })
 })
@@ -174,5 +175,21 @@ describe('commandName (unwrap: bash -c / sudo / env / paths)', () => {
   it('isEmpty considers both mechanisms', () => {
     expect(CompiledCommandPolicy.compile({ deny: [] }).isEmpty).toBe(true)
     expect(CompiledCommandPolicy.compile({ deny: [], denyCommands: ['python'] }).isEmpty).toBe(false)
+  })
+})
+
+describe('B8 commandName unwrapping', () => {
+  it('handles boolean sudo flags, timeout wrappers, absolute/combo shell flags', () => {
+    expect(commandName('sudo -E python train.py')).toBe('python')
+    expect(commandName('timeout 60 python train.py')).toBe('python')
+    expect(commandName('timeout -k 2 30s python train.py')).toBe('python')
+    expect(commandName('timeout --signal=KILL 30s python train.py')).toBe('python')
+    expect(commandName('sudo bash -c "python train.py"')).toBe('python')
+    expect(commandName('/bin/bash -lc "python train.py"')).toBe('python')
+    expect(commandName('sh -ec \'python train.py\'')).toBe('python')
+  })
+
+  it('validateNameList ignores blank lines and # comments like compile()', () => {
+    expect(validateCommandPolicy({ deny: [], denyCommands: ['# comment', '', 'python'] })).toBeUndefined()
   })
 })

@@ -319,6 +319,13 @@ export class RemoteSearchService {
 
     const prefix = globLiteralPrefix(relative)
     const anchor = prefix === '' ? target.root : posix.join(target.root, prefix)
+    // Defense in depth: even a buggy prefix helper must not start `find` outside
+    // the workspace root.
+    const normalizedRoot = posix.normalize(target.root).replace(/\/+$/, '') || '/'
+    const normalizedAnchor = posix.normalize(anchor)
+    if (normalizedRoot !== '/' && normalizedAnchor !== normalizedRoot && !normalizedAnchor.startsWith(`${normalizedRoot}/`)) {
+      throw new Error(`remote glob anchor '${anchor}' is outside the workspace root '${target.root}'`)
+    }
     const depth = Math.max(1, GLOB_MAX_DEPTH - prefix.split('/').filter(segment => segment !== '').length)
     const producer =
       `find ${shellQuote(anchor)}`
@@ -391,18 +398,22 @@ export class RemoteSearchService {
       if (result.body === '' && result.exitCode !== 0) {
         throw new Error(result.stderr.trim() !== '' ? result.stderr.trim() : `remote grep failed with exit code ${result.exitCode}`)
       }
-      // -Z emits `file\0:line` then bare `:line` continuations for the same file.
-      const lines: string[] = []
-      let lastFile: string | undefined
-      for (const line of result.body.split('\n')) {
-        if (line === '') continue
-        const nul = line.indexOf('\0')
-        if (nul >= 0) {
-          lastFile = line.slice(0, nul)
-          lines.push(lastFile + line.slice(nul + 1))
-        } else if (lastFile !== undefined && line.startsWith(':')) {
-          lines.push(lastFile + line)
-        } else {
+        // GNU grep -nZ replaces the ':' after the file name with NUL:
+        // `file\0line:content`. Continuation lines of the same file start with ':'.
+        const lines: string[] = []
+        let lastFile: string | undefined
+        for (const line of result.body.split('\n')) {
+          if (line === '') continue
+          const nul = line.indexOf('\0')
+          if (nul >= 0) {
+            lastFile = line.slice(0, nul)
+            const rest = line.slice(nul + 1)
+            // Real GNU output is `file\0line:content`; also tolerate a defensive
+            // `file\0:line:content` spelling without doubling the colon.
+            lines.push(rest.startsWith(':') ? `${lastFile}${rest}` : `${lastFile}:${rest}`)
+          } else if (lastFile !== undefined && line.startsWith(':')) {
+            lines.push(lastFile + line)
+          } else {
           lines.push(line)
         }
       }
