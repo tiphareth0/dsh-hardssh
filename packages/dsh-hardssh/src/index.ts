@@ -26,7 +26,7 @@
  * cutover marker. Emergency generic-to-legacy conversion is an offline export,
  * never an alternate in-process routing mode.
  */
-import type { Context } from '@deepseek-ai/cordis'
+import { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-settings'
 import type {} from '@deepseek-ai/dsh-system-prompt'
@@ -260,6 +260,22 @@ export function secretStorageDriftMessage(running: 'none' | 'vault', section: un
  * @param ctx - the plugin context (provides `settings` when present).
  * @param running - the construction-time mode actually in effect.
  */
+/**
+ * Resolve the root context in a version-tolerant way.
+ *
+ * Cordis 4.3 (DSH 0.4.0-rc.2) removed the string property `ctx.root` and exposes
+ * the root through the symbol `Context.root`; accessing `ctx.root` through the
+ * service proxy throws `cannot get property "root" without inject`. On older
+ * lines the symbol is absent (or the property is the plain root context).
+ * @param ctx - the plugin context.
+ * @returns the root context when discoverable, otherwise the given context.
+ */
+function rootContextOf(ctx: Context): Context {
+  const bySymbol = (ctx as unknown as Record<PropertyKey, unknown>)[Context.root]
+  if (bySymbol !== undefined && typeof (bySymbol as Context).on === 'function') return bySymbol as Context
+  return ctx
+}
+
 export function watchSecretStorageDrift(ctx: Context, running: 'none' | 'vault'): void {
   let last: string | undefined
   const report = (section: unknown): void => {
@@ -268,11 +284,29 @@ export function watchSecretStorageDrift(ctx: Context, running: 'none' | 'vault')
     last = message
     console.warn(message)
   }
-  const settings = ctx.get('settings') as { get?: (ns: string) => unknown } | undefined
-  report(settings?.get?.(SSH_SETTINGS_NAMESPACE))
-  ctx.effect(() => ctx.root.on('settings/updated', (ns, next) => {
-    if (ns === SSH_SETTINGS_NAMESPACE) report(next)
-  }), 'dsh-hardssh: secretStorage drift watch')
+  const settings = ctx.get('settings') as { get?: (ns: string) => unknown; describe?: unknown } | undefined
+  if (typeof settings?.get === 'function') {
+    report(settings.get(SSH_SETTINGS_NAMESPACE))
+    // DSH 0.4.0 replaced the settings service with `SettingsForms` (describe /
+    // update / configure) and no longer emits `settings/updated`. The legacy
+    // event subscription stays wired only when the old `get(ns)` shape exists;
+    // the event name is untyped so this still compiles against cordis 4.3's
+    // stricter Events map.
+    const root = rootContextOf(ctx) as unknown as {
+      on?: (event: string, listener: (ns: string, next: unknown) => void) => () => void
+    }
+    if (typeof root.on === 'function') {
+      const on = root.on
+      ctx.effect(() => on('settings/updated', (ns, next) => {
+        if (ns === SSH_SETTINGS_NAMESPACE) report(next)
+      }), 'dsh-hardssh: secretStorage drift watch')
+    }
+  } else {
+    // 0.4.0: the plugin's exported Config schema drives the settings forms, and
+    // secretStorage remains a construction-time choice (changes take effect on
+    // plugin reload). Nothing to watch here.
+    console.debug('[dsh-hardssh] settings service is SettingsForms (DSH 0.4+): secretStorage drift watch is inactive')
+  }
 }
 
 /** Isolated-path options for one generic startup (tests inject temp dirs). */
@@ -639,7 +673,15 @@ export function apply(ctx: Context, config?: Config): void {
   // kept independent of the workspace `enabled` switch below (its own
   // `dsh-ssh` settings namespace toggles it). The host-delete reference guard
   // reads the same record source as the workspace surfaces.
-  mountSshCapability(ctx, { store: secureHosts, engine, knownHosts, vault, ledger: workspaces, health })
+    mountSshCapability(ctx, {
+      store: secureHosts,
+      engine,
+      knownHosts,
+      vault,
+      ledger: workspaces,
+      health,
+      config: { enabled: resolved.enabled, announceToAgent: resolved.announceToAgent },
+    })
 
   // Per-host command guard (tool layer). Default is NO interception: only hosts
   // that explicitly carry a `commandPolicy` are gated. Covers ssh_exec /
@@ -716,7 +758,8 @@ export function apply(ctx: Context, config?: Config): void {
   // this plugin loadable everywhere, mounting routes only when it appears.
   // The inject callback receives a scoped Context with the service available.
   ctx.inject(['webServer'], (scoped) => {
-    const disposers = routes.map(route => scoped.webServer.register(route))
+      // Explicit auth: the DSH 0.4.0 webserver defaults unset auth to required.
+      const disposers = routes.map(route => scoped.webServer.register({ ...route, auth: 'required' as const }))
     return () => {
       for (const dispose of disposers) dispose()
     }

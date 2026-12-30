@@ -9,15 +9,12 @@ import type { Context } from '@deepseek-ai/cordis'
  * have nowhere to mount. `0.1.5-alpha.*` therefore remains unsupported
  * (recorded as verified-incompatible, see compat/README.md).
  *
- * The declared range covers the empirically verified lines: `0.1.5-rc.1`,
- * `0.1.5-rc.2`, `0.1.6-alpha.1` and `0.1.6-alpha.2` (every component publishes
- * the 0.1.6 alphas except `dsh-code-runtime`, which stays on `0.1.5-rc.2` in
- * those sets). The `|| >=0.1.6-alpha.1` arm exists because semver only matches
- * a prerelease candidate when some comparator carries the same
- * major.minor.patch tuple with a prerelease — a plain `>=0.1.5-rc.1 <0.1.7`
- * would silently exclude `0.1.6-alpha.x`.
+ * Since 0.3.0-alpha the plugin targets the DSH 0.4 line only: `0.4.0-rc.2` is
+ * the verified runtime (Cordis 4.3 `Context.root` symbol, the 6 new FileSystem
+ * methods, `SettingsForms`, explicit route auth, and the two new directoryFlow
+ * slots). Older 0.1.x/0.2.x lines are no longer covered.
  */
-export const TESTED_DSH_RANGE = '>=0.1.5-rc.1 <0.1.7 || >=0.1.6-alpha.1'
+export const TESTED_DSH_RANGE = '>=0.4.0-rc.2'
 /** Node versions exercised in CI and accepted by package.json. */
 export const TESTED_NODE_RANGE = '^22.19.0 || >=24.0.0'
 
@@ -61,6 +58,12 @@ export const HARDSSH_CONTRACT: readonly ContractRequirement[] = Object.freeze([
     kind: 'required-runtime',
     exports: ['SandboxedFileSystem'],
     reason: 'the replacement fs row must preserve the deployment sandbox locally',
+  },
+  {
+    packageName: '@deepseek-ai/dsh-fs-patch',
+    kind: 'required-runtime',
+    exports: ['applyHunks'],
+    reason: 'SshFileSystem.patchText applies parsed hunks to LF-normalized text',
   },
   {
     packageName: '@deepseek-ai/dsh-subprocess',
@@ -109,11 +112,6 @@ export const HARDSSH_CONTRACT: readonly ContractRequirement[] = Object.freeze([
     kind: 'optional-service',
     services: ['systemPrompt'],
     reason: 'announcement text is optional and must not gate host operation',
-  },
-  {
-    packageName: '@deepseek-ai/dsh-client-runtime',
-    kind: 'type-only',
-    reason: 'ClientContext typing and module augmentation',
   },
   {
     packageName: '@deepseek-ai/dsh-client-ui-sidebar-right',

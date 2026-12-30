@@ -10,7 +10,7 @@
  * The id is deliberately our own rather than a shipped one: a fresh id is
  * added beside the shipped rows, while reusing one would replace that row.
  */
-import type { ClientContext } from '@deepseek-ai/dsh-client-runtime/client'
+import type { ClientContext } from './context.ts'
 // Type-only: pulls the SlotMap augmentation for `sidebar.panellist` / `main`
 // and their owner-prop shapes.
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'

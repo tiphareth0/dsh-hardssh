@@ -19,15 +19,19 @@
 
 import { FileSystem, FsError } from '@deepseek-ai/dsh-fs'
 import type {
+  FsDeleteOutcome,
   FsDirEntry,
   FsEditOutcome,
   FsEditRequest,
   FsInfo,
+  FsMoveOutcome,
   FsPathInfo,
   FsTarget,
+  FsWriteBytesOutcome,
   FsWriteIntent,
   FsWriteOutcome,
 } from '@deepseek-ai/dsh-fs'
+import type { PatchHunk } from '@deepseek-ai/dsh-fs-patch'
 import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import type { Context } from '@deepseek-ai/cordis'
 import { translateAnchorPath } from './anchor-path.ts'
@@ -266,6 +270,21 @@ export class SwitchFileSystem extends FileSystem {
     return decoded.world.backend.processPath({ targetKey: decoded.rawKey as FsTarget['targetKey'], displayPath: target.displayPath })
   }
 
+  /**
+   * Map a harness-host path into this filesystem's world.
+   *
+   * Only the local world can read host files. A protected client directory and
+   * an SSH workspace anchor (a placeholder dir that holds no real workspace
+   * files) are never mapped; everything else delegates to the local backend.
+   */
+  override processPathFromHostPath(hostPath: string): string | undefined {
+    if (this.deps.deniedRoots?.some(root => isPathUnder(root, hostPath)) === true) return undefined
+    if (this.deps.localRootExclusions?.some(root => isPathUnder(root, hostPath)) === true) return undefined
+    if (this.deps.worldForAnchorPath?.(hostPath) !== undefined) return undefined
+    const local = this.local as FileSystem & { processPathFromHostPath?: (path: string) => string | undefined }
+    return typeof local.processPathFromHostPath === 'function' ? local.processPathFromHostPath(hostPath) : undefined
+  }
+
   override fileUrl(target: FsTarget): string {
     const decoded = this.decode(String(target.targetKey))
     if (decoded === undefined) throw new Error('fs-ssh: cannot route stale workspace target')
@@ -379,6 +398,103 @@ export class SwitchFileSystem extends FileSystem {
     // remote worlds so the intent is documented rather than silently ignored.
     const policy = decoded.world.namespace === '' ? sandboxPolicy : undefined
     return decoded.world.backend.writeText({ targetKey: decoded.rawKey as FsTarget['targetKey'], displayPath: target.displayPath }, content, expected, signal, policy)
+  }
+
+  /** Exact-byte write routed through the same world as the target key. */
+  override async writeBytes(
+    target: FsTarget,
+    data: Uint8Array,
+    expected?: FsWriteIntent,
+    signal?: AbortSignal,
+    sandboxPolicy?: SandboxExecutionPolicy,
+  ): Promise<FsWriteBytesOutcome> {
+    const decoded = this.decode(String(target.targetKey))
+    if (decoded === undefined) throw new FsError('fs-ssh: cannot route target', 'FS_IO_ERROR')
+    // The policy is forwarded to both worlds: the local sandbox enforces it, and
+    // the remote backend ignores it (it is bounded by the workspace root).
+    return decoded.world.backend.writeBytes(
+      { targetKey: decoded.rawKey as FsTarget['targetKey'], displayPath: target.displayPath },
+      data,
+      expected,
+      signal,
+      sandboxPolicy,
+    )
+  }
+
+  /** Parser-level hunk patch routed through the same world as the target key. */
+  override async patchText(
+    target: FsTarget,
+    hunks: readonly PatchHunk[],
+    expected?: { version: ReturnType<typeof import('@deepseek-ai/dsh-fs').FsVersion> },
+    signal?: AbortSignal,
+    sandboxPolicy?: SandboxExecutionPolicy,
+  ): Promise<FsEditOutcome> {
+    const decoded = this.decode(String(target.targetKey))
+    if (decoded === undefined) throw new FsError('fs-ssh: cannot route target', 'FS_IO_ERROR')
+    return decoded.world.backend.patchText(
+      { targetKey: decoded.rawKey as FsTarget['targetKey'], displayPath: target.displayPath },
+      hunks,
+      expected,
+      signal,
+      sandboxPolicy,
+    )
+  }
+
+  /** Guarded regular-file removal routed through the same world as the target key. */
+  override async deleteFile(
+    target: FsTarget,
+    expected?: { version: ReturnType<typeof import('@deepseek-ai/dsh-fs').FsVersion> },
+    signal?: AbortSignal,
+    sandboxPolicy?: SandboxExecutionPolicy,
+  ): Promise<FsDeleteOutcome> {
+    const decoded = this.decode(String(target.targetKey))
+    if (decoded === undefined) throw new FsError('fs-ssh: cannot route target', 'FS_IO_ERROR')
+    return decoded.world.backend.deleteFile(
+      { targetKey: decoded.rawKey as FsTarget['targetKey'], displayPath: target.displayPath },
+      expected,
+      signal,
+      sandboxPolicy,
+    )
+  }
+
+  /** Move/rename within one world; crossing worlds is refused. */
+  override async moveFile(
+    source: FsTarget,
+    destination: FsTarget,
+    options: {
+      hunks?: readonly PatchHunk[]
+      expectedSource?: { version: ReturnType<typeof import('@deepseek-ai/dsh-fs').FsVersion> }
+      expectedDestination?: FsWriteIntent
+    },
+    signal?: AbortSignal,
+    sandboxPolicy?: SandboxExecutionPolicy,
+  ): Promise<FsMoveOutcome> {
+    const from = this.decode(String(source.targetKey))
+    const to = this.decode(String(destination.targetKey))
+    if (from === undefined || to === undefined) throw new FsError('fs-ssh: cannot route target', 'FS_IO_ERROR')
+    if (from.world.namespace !== to.world.namespace) {
+      throw new FsError('cannot move across different filesystem worlds', 'FS_IO_ERROR')
+    }
+    return from.world.backend.moveFile(
+      { targetKey: from.rawKey as FsTarget['targetKey'], displayPath: source.displayPath },
+      { targetKey: to.rawKey as FsTarget['targetKey'], displayPath: destination.displayPath },
+      options,
+      signal,
+      sandboxPolicy,
+    )
+  }
+
+  /** Watch one target in the world that owns it (local delegation or remote watcher). */
+  override async watch(
+    target: FsTarget,
+    changed: (error?: Error) => void,
+    signal: AbortSignal,
+  ): Promise<() => Promise<void>> {
+    const decoded = this.decode(String(target.targetKey))
+    if (decoded === undefined) throw new FsError('fs-ssh: cannot route target', 'FS_IO_ERROR')
+    const raw = { targetKey: decoded.rawKey as FsTarget['targetKey'], displayPath: target.displayPath }
+    if (decoded.world.namespace === '') return this.local.watch(raw, changed, signal)
+    return decoded.world.backend.watch(raw, changed, signal)
   }
 
   override async editText(

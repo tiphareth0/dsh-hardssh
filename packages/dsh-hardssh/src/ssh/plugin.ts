@@ -49,7 +49,7 @@ const DEFAULT_ANNOUNCE = true
 const SECTION_ORDER = 150
 
 /** Model-facing announcement: SSH operations capability, capabilities, limits. */
-export const SSH_GUIDANCE = '本机已安装 dsh-hardssh 插件（内建 DSH 远程 SSH 运维）：侧边栏「SSH」入口；SSH 运维与 SSH 工作区在 dsh-hardssh 中统一维护。能力：主机配置存 ~/.dsh/dsh-ssh.json（可从 ~/.ssh/config 导入）；持久连接池复用长连接（空闲 30 分钟自动断开）；ssh_list 列出主机、ssh_exec 执行远程命令、ssh_upload/ssh_download 传输文件、ssh_tunnel 本地端口转发（访问远程数据库/内网服务）、ssh_cluster 集群并发执行；支持密钥/密码认证、passphrase 密钥与 ProxyJump 跳板机；Web 终端走 WebSocket。限制：主机操作由用户在 GUI 中配置后 agent 方可使用；凭据默认不落盘（secretStorage=none 时仅存于本进程内存，按连接存活期复用、连接池回收即失效；secretStorage=vault 时以 AES-256-GCM 加密存于本机 vault 文件，`DSH_CREDENTIAL_PASSWORD` 自动解锁默认关闭，需 vaultAutoUnlock: env 显式开启）；命令输出与错误经过凭据脱敏（已揭示/会话内的密码会被替换），但仍可能含其它敏感信息；连接建立失败会自动重连，但命令或文件操作一旦提交就不会自动重试——结果不明确时应先核实远端状态，再决定是否人工重试；传输/执行消耗真实远程资源，先确认再操作。用户提到「SSH / 远程服务器 / 服务器操作 / 跳板机 / 隧道 / 部署 / 上传下载」时即指本插件，请据此协作。'
+export const SSH_GUIDANCE = '本机已安装 dsh-hardssh 插件（内建 DSH 远程 SSH 运维）：侧边栏「SSH」入口；SSH 运维与 SSH 工作区在 dsh-hardssh 中统一维护。能力：主机配置存 ~/.dsh/dsh-ssh.json（并实时读取 ~/.ssh/config）；持久连接池复用长连接（通过 keepalive 保活，默认不因空闲断开）；ssh_list 列出主机、ssh_exec 执行远程命令、ssh_upload/ssh_download 传输文件、ssh_tunnel 本地端口转发（访问远程数据库/内网服务）、ssh_cluster 集群并发执行；支持密钥/密码认证、passphrase 密钥与 ProxyJump 跳板机；Web 终端走 WebSocket。限制：主机操作由用户在 GUI 中配置后 agent 方可使用；凭据默认不落盘（secretStorage=none 时仅存于本进程内存，在本次运行内复用；secretStorage=vault 时以 AES-256-GCM 加密存于本机 vault 文件，`DSH_CREDENTIAL_PASSWORD` 自动解锁默认关闭，需 vaultAutoUnlock: env 显式开启）；命令输出与错误经过凭据脱敏（已揭示/会话内的密码会被替换），但仍可能含其它敏感信息；连接建立失败会自动重连，但命令或文件操作一旦提交就不会自动重试——结果不明确时应先核实远端状态，再决定是否人工重试；传输/执行消耗真实远程资源，先确认再操作。用户提到「SSH / 远程服务器 / 服务器操作 / 跳板机 / 隧道 / 部署 / 上传下载」时即指本插件，请据此协作。'
 
 /** Shared instances the SSH surfaces run on. */
 export interface SshCapabilityDeps {
@@ -65,6 +65,8 @@ export interface SshCapabilityDeps {
   ledger?: import('../backend.ts').WorkspaceStoreView
   /** Compatibility/degradation registry served by `/api/dsh-ssh/health`. */
   health?: import('../runtime/health.ts').HardsshHealthRegistry
+  /** Top-level plugin config fallback for the SSH surfaces (DSH 0.4+ SettingsForms). */
+  config?: SshConfig
 }
 
 /**
@@ -75,7 +77,7 @@ export interface SshCapabilityDeps {
  */
 export function mountSshCapability(ctx: Context, deps: SshCapabilityDeps): void {
   const { store, engine } = deps
-  let current: () => SshConfig = () => ({})
+  let current: () => SshConfig = () => (deps.config ?? {})
   const resolve = (): SshConfig => {
     const value = current()
     return {
@@ -104,8 +106,11 @@ export function mountSshCapability(ctx: Context, deps: SshCapabilityDeps): void 
     // on unload/HMR even when the switch is off or nothing was registered.
     const dispose = (): void => { void disposeRoutes() }
     if (!resolve().enabled) return dispose
-    const disposers = routes.map(route => scoped.webServer.register(route))
-    const upgradeDisposer = scoped.webServer.registerUpgrade(upgrade)
+    // Explicitly declare the authentication rule on every route (DSH 0.4.0
+    // defaults unset `auth` to required; being explicit keeps behavior stable
+    // across lines and avoids relying on the implicit default).
+    const disposers = routes.map(route => scoped.webServer.register({ ...route, auth: 'required' as const }))
+    const upgradeDisposer = scoped.webServer.registerUpgrade({ ...upgrade, auth: 'required' as const })
     return () => {
       for (const routeDisposer of disposers) routeDisposer()
       // Unregistering the upgrade route does not release its terminals: close
@@ -189,6 +194,11 @@ export function mountSshCapability(ctx: Context, deps: SshCapabilityDeps): void 
       },
       onChange: sync,
     })
+  } else if (settings !== undefined) {
+    // DSH 0.4.0: `dsh-settings` is SettingsForms (describe/update/configure) and
+    // has no legacy installSection. The plugin's exported top-level Config schema
+    // generates the settings page, and its values arrive through `deps.config`.
+    console.debug('[dsh-ssh] settings service is SettingsForms (DSH 0.4+): using the top-level Config values for enabled/announceToAgent')
   }
 
   // Initial registration (covers deployments with no settings service, whose

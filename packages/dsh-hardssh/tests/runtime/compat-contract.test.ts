@@ -70,29 +70,22 @@ describe('runtime compatibility contract', () => {
 
   it('covers every DeepSeek peer in the tested component manifest', () => {
     const peers = Object.keys(packageJson.peerDependencies).filter(name => name.startsWith('@deepseek-ai/'))
-    const set = manifest('dsh-0.1.5-rc.1')
-    expect(set.name).toBe('dsh-0.1.5-rc.1')
+    const set = manifest('dsh-0.4.0-rc.2')
+    expect(set.name).toBe('dsh-0.4.0-rc.2')
     for (const peer of peers) expect(set.packages[peer], `${set.name} omits ${peer}`).toBeTypeOf('string')
   })
 
-  it('records the disproved alpha.1 set instead of silently claiming it', () => {
-    // The matrix caught a false declaration: alpha.1 has no `main` slot, so the
-    // workspace panel has nowhere to mount. Keep the evidence on disk so the
-    // declared range cannot quietly widen again.
-    const rejected = manifest('verified-incompatible-dsh-0.1.5-alpha.1')
-    expect(rejected.name).toContain('alpha.1')
-    expect(TESTED_DSH_RANGE.startsWith('>=0.1.5-rc.1')).toBe(true)
+  it('targets the verified DSH 0.4 line only', () => {
+    // 0.3.0-alpha moved to DSH 0.4.0-rc.2 (Cordis 4.3, SettingsForms, the six
+    // new FileSystem methods); the 0.1.x/0.2.x lines are no longer claimed.
+    expect(TESTED_DSH_RANGE.startsWith('>=0.4.0-rc.2')).toBe(true)
     for (const [name, range] of Object.entries(packageJson.peerDependencies)) {
-      if (name.startsWith('@deepseek-ai/') && range.includes('0.1.5')) {
-        // Only the disproved 0.1.5-alpha.* line is forbidden; the 0.1.6 line
-        // legitimately names 0.1.6-alpha.1 in its range.
-        expect(range, `${name} must not claim the disproved 0.1.5-alpha line`).not.toMatch(/0\.1\.5-alpha/)
-      }
+      if (name.startsWith('@deepseek-ai/dsh-')) expect(range, `${name} must not claim 0.1.x`).not.toMatch(/0\.1\./)
     }
   })
 
   it('publishes bounded compatibility claims, never an unbounded wildcard', () => {
-    expect(TESTED_DSH_RANGE).toBe('>=0.1.5-rc.1 <0.1.7 || >=0.1.6-alpha.1')
+    expect(TESTED_DSH_RANGE).toBe('>=0.4.0-rc.2')
     expect(TESTED_NODE_RANGE).toContain('22.19')
     for (const [name, range] of Object.entries(packageJson.peerDependencies)) {
       if (name.startsWith('@deepseek-ai/')) expect(range, `${name} must be bounded`).not.toBe('*')

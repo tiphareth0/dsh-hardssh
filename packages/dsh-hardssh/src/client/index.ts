@@ -9,7 +9,7 @@
  * Failure policy: every DOM wiring problem is logged, never thrown — the
  * web shell fails the whole boot when a plugin apply throws.
  */
-import type { ClientContext } from '@deepseek-ai/dsh-client-runtime/client'
+import type { ClientContext } from './context.ts'
 // Type-only: pulls the conversation SlotMap augmentation (the utilities slot).
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
@@ -171,24 +171,38 @@ export function apply(ctx: ClientContext): void {
       listRemoteDir: (alias: string, path?: string) => api.listRemoteDir(alias, path),
       ensureConnected: (alias: string) => connectHost(sshApi, alias),
     })
-    ctx.slots.inject('conversation.hero.workspace.directoryFlow', () => ctx.slots.inject('sidebar.workspaces.directoryFlow', function* () {
-      yield (ctx.slots.register as unknown as (options: {
-        name: 'conversation.hero.workspace.directoryFlow'
-        priority?: number
-        inject: () => Record<string, unknown>
-      }, component: unknown) => () => void)(
-        { name: 'conversation.hero.workspace.directoryFlow', priority: -1, inject: flowInject },
-        DirectoryFlow,
-      )
-      yield (ctx.slots.register as unknown as (options: {
-        name: 'sidebar.workspaces.directoryFlow'
-        priority?: number
-        inject: () => Record<string, unknown>
-      }, component: unknown) => () => void)(
-        { name: 'sidebar.workspaces.directoryFlow', priority: -1, inject: flowInject },
-        DirectoryFlow,
-      )
-    }))
+    // DSH 0.4.0 added `workspace.picker.directoryFlow` and
+    // `workspace.dialogs.directoryFlow` beside the two earlier holes. Each slot
+    // is injected independently: a host line that lacks one slot name must not
+    // block the other registrations.
+    const DIRECTORY_FLOW_SLOTS = [
+      'conversation.hero.workspace.directoryFlow',
+      'sidebar.workspaces.directoryFlow',
+      'workspace.picker.directoryFlow',
+      'workspace.dialogs.directoryFlow',
+    ] as const
+    const registerFlowSlot = (slotName: typeof DIRECTORY_FLOW_SLOTS[number]): void => {
+      try {
+        ctx.slots.inject(slotName, () => {
+          try {
+            return (ctx.slots.register as unknown as (options: {
+              name: string
+              priority?: number
+              inject: () => Record<string, unknown>
+            }, component: unknown) => () => void)(
+              { name: slotName, priority: -1, inject: flowInject },
+              DirectoryFlow,
+            )
+          } catch (error) {
+            console.warn('[dsh-hardssh] directoryFlow slot registration failed:', slotName, error)
+            return undefined
+          }
+        })
+      } catch (error) {
+        console.warn('[dsh-hardssh] directoryFlow slot inject failed:', slotName, error)
+      }
+    }
+    for (const slotName of DIRECTORY_FLOW_SLOTS) registerFlowSlot(slotName)
 
     manager.start()
 

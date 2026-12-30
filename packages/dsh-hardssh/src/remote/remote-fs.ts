@@ -17,15 +17,22 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SshEngine } from '../ssh/engine.ts'
 import { FileSystem, FsError, FsTargetKey, FsVersion } from '@deepseek-ai/dsh-fs'
 import type {
+  FsDeleteOutcome,
   FsDirEntry,
   FsEditOutcome,
   FsEditRequest,
   FsInfo,
+  FsMoveOutcome,
+  FsMoveSourceFailure,
   FsPathInfo,
   FsTarget,
+  FsWriteBytesOutcome,
   FsWriteIntent,
   FsWriteOutcome,
 } from '@deepseek-ai/dsh-fs'
+import { applyHunks } from '@deepseek-ai/dsh-fs-patch'
+import type { PatchHunk } from '@deepseek-ai/dsh-fs-patch'
+import type { SandboxExecutionPolicy } from '@deepseek-ai/dsh-sandbox'
 import type { WorkspaceState } from '../protocol.ts'
 import { quoteShellArg } from './environment.ts'
 
@@ -37,6 +44,11 @@ const FULL_READ_MAX_BYTES = 32 * 1024 * 1024
  *  backend's `diffBasisMaxBytes` (an over-limit file skips the diff basis and
  *  falls back to a whole-file diff instead of failing the write). */
 const DIFF_BASIS_MAX_BYTES = 10 * 1024 * 1024
+/** Polling watcher: first check after 2s, idle checks step back to 5s. */
+const WATCH_INITIAL_MS = 2_000
+const WATCH_IDLE_MS = 5_000
+/** Upper bound on concurrent per-target watchers for one SSH backend. */
+const MAX_WATCHERS = 32
 
 /** Shape of one remote stat the provider works with (engine-normalized). */
 interface RemoteStats {
@@ -138,6 +150,7 @@ function isNotFound(error: unknown): boolean {
  */
 export class SshFileSystem extends FileSystem {
   private readonly locks = new Map<string, Promise<unknown>>()
+  private readonly watchers = new Set<() => void>()
   /** When set, every resolved target must stay under this root (the SSH
    *  workspace's `location.root`). Absent for the legacy/global SSH seam,
    *  which intentionally addresses the whole host. */
@@ -223,6 +236,11 @@ export class SshFileSystem extends FileSystem {
 
   override processPath(target: FsTarget): string {
     return this.confine(String(target.targetKey))
+  }
+
+  /** A remote world cannot read a host (client) path directly. */
+  override processPathFromHostPath(_hostPath: string): string | undefined {
+    return undefined
   }
 
   override fileUrl(target: FsTarget): string {
@@ -428,24 +446,33 @@ export class SshFileSystem extends FileSystem {
     content: string,
     expected?: FsWriteIntent,
     signal?: AbortSignal,
+    _sandboxPolicy?: SandboxExecutionPolicy,
   ): Promise<FsWriteOutcome> {
     target = await this.canonicalTarget(target, signal)
     const targetPath = this.processPath(target)
-    return this.withLock(targetPath, async () => {
-      const existing = await this.probe(String(target.targetKey), target.displayPath, signal)
-      if (existing !== undefined && !existing.isFile()) {
-        throw new FsError(`cannot write "${target.displayPath}": not a regular file`, 'FS_NOT_REGULAR_FILE')
-      }
-      this.checkWriteIntent(existing, expected, target)
-      const before = existing === undefined ? null : await this.readForDiff(target, signal)
-      const version = await this.writeAtomic(target, content, existing, expected?.kind === 'createIfAbsent', signal)
-      return {
-        operation: existing === undefined ? 'create' : 'update',
-        version,
-        before,
-        after: normalizeLineEndings(content),
-      }
-    })
+    return this.withLock(targetPath, () => this.writeTextLocked(target, content, expected, signal))
+  }
+
+  /** Body of writeText, callable by moveFile while both paths are already locked. */
+  private async writeTextLocked(
+    target: FsTarget,
+    content: string,
+    expected: FsWriteIntent | undefined,
+    signal?: AbortSignal,
+  ): Promise<FsWriteOutcome> {
+    const existing = await this.probe(String(target.targetKey), target.displayPath, signal)
+    if (existing !== undefined && !existing.isFile()) {
+      throw new FsError(`cannot write "${target.displayPath}": not a regular file`, 'FS_NOT_REGULAR_FILE')
+    }
+    this.checkWriteIntent(existing, expected, target)
+    const before = existing === undefined ? null : await this.readForDiff(target, signal)
+    const version = await this.writeAtomic(target, content, existing, expected?.kind === 'createIfAbsent', signal)
+    return {
+      operation: existing === undefined ? 'create' : 'update',
+      version,
+      before,
+      after: normalizeLineEndings(content),
+    }
   }
 
   override async editText(
@@ -453,6 +480,7 @@ export class SshFileSystem extends FileSystem {
     edit: FsEditRequest,
     expected?: { version: ReturnType<typeof FsVersion> },
     signal?: AbortSignal,
+    _sandboxPolicy?: SandboxExecutionPolicy,
   ): Promise<FsEditOutcome> {
     target = await this.canonicalTarget(target, signal)
     const targetPath = this.processPath(target)
@@ -476,6 +504,236 @@ export class SshFileSystem extends FileSystem {
     })
   }
 
+  /** Exact-byte write: no decoding, no newline normalization, no diff basis. */
+  override async writeBytes(
+    target: FsTarget,
+    data: Uint8Array,
+    expected?: FsWriteIntent,
+    signal?: AbortSignal,
+    _sandboxPolicy?: SandboxExecutionPolicy,
+  ): Promise<FsWriteBytesOutcome> {
+    const safe = await this.canonicalTarget(target, signal)
+    const targetPath = this.processPath(safe)
+    return this.withLock(targetPath, async () => {
+      const existing = await this.probe(String(safe.targetKey), safe.displayPath, signal)
+      if (existing !== undefined && !existing.isFile()) {
+        throw new FsError(`cannot write "${safe.displayPath}": not a regular file`, 'FS_NOT_REGULAR_FILE')
+      }
+      this.checkWriteIntent(existing, expected, safe)
+      const version = await this.writeAtomic(safe, data, existing, expected?.kind === 'createIfAbsent', signal)
+      return { operation: existing === undefined ? 'create' : 'update', version }
+    })
+  }
+
+  /** Apply parsed hunks to LF-normalized text and restore the stored line endings. */
+  override async patchText(
+    target: FsTarget,
+    hunks: readonly PatchHunk[],
+    expected?: { version: ReturnType<typeof FsVersion> },
+    signal?: AbortSignal,
+    _sandboxPolicy?: SandboxExecutionPolicy,
+  ): Promise<FsEditOutcome> {
+    const safe = await this.canonicalTarget(target, signal)
+    const targetPath = this.processPath(safe)
+    return this.withLock(targetPath, async () => {
+      const existing = await this.probe(String(safe.targetKey), safe.displayPath, signal)
+      if (existing === undefined) {
+        throw new FsError(`cannot patch "${safe.displayPath}": file changed since it was read`, 'FS_STALE_VERSION')
+      }
+      if (!existing.isFile()) {
+        throw new FsError(`cannot patch "${safe.displayPath}": not a regular file`, 'FS_NOT_REGULAR_FILE')
+      }
+      if (expected !== undefined && entryVersion(existing, String(safe.targetKey)) !== expected.version) {
+        throw new FsError(`cannot patch "${safe.displayPath}": file changed since it was read`, 'FS_STALE_VERSION')
+      }
+      const raw = await this.readForEdit(safe, signal)
+      const before = normalizeLineEndings(raw)
+      const applied = applyHunks(before, hunks)
+      if (!applied.ok) {
+        throw new FsError(
+          `cannot patch "${safe.displayPath}": hunk at line ${applied.failure.hunkLineNumber} (${applied.failure.stage}) did not match`,
+          'FS_PATCH_MISMATCH',
+        )
+      }
+      const after = applied.after
+      const storage = restoreLineEndings(after, detectsCrlf(raw))
+      const version = await this.writeAtomic(safe, storage, existing, false, signal)
+      return { version, before, after }
+    })
+  }
+
+  /** Guarded regular-file removal; returns a bounded LF text basis when available. */
+  override async deleteFile(
+    target: FsTarget,
+    expected?: { version: ReturnType<typeof FsVersion> },
+    signal?: AbortSignal,
+    _sandboxPolicy?: SandboxExecutionPolicy,
+  ): Promise<FsDeleteOutcome> {
+    const safe = await this.canonicalTarget(target, signal)
+    const targetPath = this.processPath(safe)
+    return this.withLock(targetPath, async () => {
+      const existing = await this.probe(targetPath, safe.displayPath, signal)
+      if (existing === undefined) {
+        throw new FsError(`cannot delete "${safe.displayPath}": not found`, 'FS_NOT_FOUND')
+      }
+      if (!existing.isFile()) {
+        throw new FsError(`cannot delete "${safe.displayPath}": not a regular file`, 'FS_NOT_REGULAR_FILE')
+      }
+      if (expected !== undefined && entryVersion(existing, targetPath) !== expected.version) {
+        throw new FsError(`cannot delete "${safe.displayPath}": file changed since it was read`, 'FS_STALE_VERSION')
+      }
+      const before = existing.size <= DIFF_BASIS_MAX_BYTES ? await this.readForDiff(safe, signal) : null
+      const { alias } = this.current()
+      await this.engine.rm(alias, targetPath, false, signal)
+      return { before }
+    })
+  }
+
+  /** Publish source text (optionally patched) at the destination, then remove the source. */
+  override async moveFile(
+    source: FsTarget,
+    destination: FsTarget,
+    options: {
+      hunks?: readonly PatchHunk[]
+      expectedSource?: { version: ReturnType<typeof FsVersion> }
+      expectedDestination?: FsWriteIntent
+    },
+    signal?: AbortSignal,
+    _sandboxPolicy?: SandboxExecutionPolicy,
+  ): Promise<FsMoveOutcome> {
+    const src = await this.canonicalTarget(source, signal)
+    const dst = await this.canonicalTarget(destination, signal)
+    const srcPath = this.processPath(src)
+    const dstPath = this.processPath(dst)
+    if (srcPath === dstPath) {
+      throw new FsError(`cannot move "${source.displayPath}" onto itself`, 'FS_SAME_TARGET')
+    }
+    const [first, second] = srcPath < dstPath ? [srcPath, dstPath] : [dstPath, srcPath]
+    return this.withLocks([first, second], async () => {
+      const srcExisting = await this.probe(srcPath, src.displayPath, signal)
+      if (srcExisting === undefined) {
+        throw new FsError(`cannot move "${src.displayPath}": file changed since it was read`, 'FS_STALE_VERSION')
+      }
+      if (!srcExisting.isFile()) {
+        throw new FsError(`cannot move "${src.displayPath}": not a regular file`, 'FS_NOT_REGULAR_FILE')
+      }
+      if (options.expectedSource !== undefined && entryVersion(srcExisting, srcPath) !== options.expectedSource.version) {
+        throw new FsError(`cannot move "${src.displayPath}": file changed since it was read`, 'FS_STALE_VERSION')
+      }
+      const dstExisting = await this.probe(dstPath, dst.displayPath, signal)
+      if (dstExisting !== undefined && !dstExisting.isFile()) {
+        throw new FsError(`cannot move onto "${dst.displayPath}": not a regular file`, 'FS_NOT_REGULAR_FILE')
+      }
+      if (options.expectedDestination !== undefined) {
+        this.checkWriteIntent(dstExisting, options.expectedDestination, dst)
+      }
+      const raw = await this.readForEdit(src, signal)
+      const crlf = detectsCrlf(raw)
+      const sourceBefore = normalizeLineEndings(raw)
+      let published = sourceBefore
+      if (options.hunks !== undefined && options.hunks.length > 0) {
+        const applied = applyHunks(sourceBefore, options.hunks)
+        if (!applied.ok) {
+          throw new FsError(
+            `cannot patch "${src.displayPath}": hunk at line ${applied.failure.hunkLineNumber} (${applied.failure.stage}) did not match`,
+            'FS_PATCH_MISMATCH',
+          )
+        }
+        published = applied.after
+      }
+      const storage = restoreLineEndings(published, crlf)
+      const destinationOutcome: FsWriteOutcome = await this.writeTextLocked(
+        dst,
+        storage,
+        options.expectedDestination,
+        signal,
+      )
+      const { alias } = this.current()
+      try {
+        await this.engine.rm(alias, srcPath, false, signal)
+      } catch (error: unknown) {
+        const failure: FsMoveSourceFailure = {
+          code: isNotFound(error) ? 'FS_NOT_FOUND' : 'FS_IO_ERROR',
+          message: error instanceof Error ? error.message : String(error),
+        }
+        return { sourceBefore, destination: destinationOutcome, sourceDeleted: false, sourceFailure: failure }
+      }
+      return { sourceBefore, destination: destinationOutcome, sourceDeleted: true }
+    })
+  }
+
+  /** Lightweight polling watcher for one target (2s first check, 5s when idle). */
+  override async watch(
+    target: FsTarget,
+    changed: (error?: Error) => void,
+    signal: AbortSignal,
+  ): Promise<() => Promise<void>> {
+    assertNotAborted(signal, 'watch')
+    if (this.watchers.size >= MAX_WATCHERS) {
+      throw new FsError('too many active filesystem watchers on this SSH workspace', 'FS_IO_ERROR')
+    }
+    const safe = await this.canonicalTarget(target, signal)
+    const readSignature = async (): Promise<string> => {
+      const info = await this.stat(safe, signal)
+      if (info === undefined) return 'absent'
+      if (info.type === 'directory') {
+        try {
+          const entries = await this.listDir(safe, signal)
+          return `${info.version}|${entries.map(entry => `${entry.name}:${entry.version ?? ''}`).join('|')}`
+        } catch {
+          return info.version
+        }
+      }
+      return info.version
+    }
+    let signature = await readSignature()
+    let closed = false
+    let timer: NodeJS.Timeout | undefined
+    let interval = WATCH_INITIAL_MS
+    const close = (): void => {
+      if (closed) return
+      closed = true
+      if (timer !== undefined) {
+        clearTimeout(timer)
+        timer = undefined
+      }
+      signal.removeEventListener('abort', onAbort)
+      this.watchers.delete(closeWatcher)
+    }
+    const closeWatcher = (): void => { close() }
+    const onAbort = (): void => { close() }
+    const schedule = (): void => {
+      if (closed) return
+      timer = setTimeout(() => {
+        timer = undefined
+        void (async () => {
+          if (closed) return
+          try {
+            const next = await readSignature()
+            if (closed) return
+            if (next !== signature) {
+              signature = next
+              interval = WATCH_INITIAL_MS
+              changed()
+            } else {
+              interval = WATCH_IDLE_MS
+            }
+          } catch (error: unknown) {
+            if (closed) return
+            changed(error instanceof Error ? error : new Error(String(error)))
+            interval = WATCH_IDLE_MS
+          }
+          schedule()
+        })()
+      }, interval)
+      timer.unref?.()
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    this.watchers.add(closeWatcher)
+    schedule()
+    return async () => { close() }
+  }
+
   private async withLock<T>(targetKey: string, operation: () => Promise<T>): Promise<T> {
     const prior = this.locks.get(targetKey) ?? Promise.resolve()
     const run = prior.then(operation, operation)
@@ -486,6 +744,16 @@ export class SshFileSystem extends FileSystem {
     } finally {
       if (this.locks.get(targetKey) === tail) this.locks.delete(targetKey)
     }
+  }
+
+  /** Hold several per-path locks in canonical (lexicographic) order to avoid deadlock. */
+  private async withLocks<T>(keys: readonly string[], operation: () => Promise<T>): Promise<T> {
+    const unique = [...new Set(keys)].sort()
+    const run = async (index: number): Promise<T> => {
+      if (index >= unique.length) return operation()
+      return this.withLock(unique[index]!, () => run(index + 1))
+    }
+    return run(0)
   }
 
   private async canonicalTarget(target: FsTarget, signal?: AbortSignal): Promise<FsTarget> {
@@ -570,7 +838,7 @@ export class SshFileSystem extends FileSystem {
 
   private async writeAtomic(
     target: FsTarget,
-    content: string,
+    content: string | Uint8Array,
     existing: RemoteStats | undefined,
     createIfAbsent: boolean,
     signal?: AbortSignal,
@@ -585,7 +853,7 @@ export class SshFileSystem extends FileSystem {
     try {
       await this.engine.mkdir(alias, stagingDirectory, signal)
       stagingCreated = true
-      await this.engine.writeFile(alias, temporary, Buffer.from(content, 'utf8'), undefined, signal)
+      await this.engine.writeFile(alias, temporary, typeof content === 'string' ? Buffer.from(content, 'utf8') : Buffer.from(content), undefined, signal)
       assertNotAborted(signal, 'write')
       const mode = existing === undefined ? 0o600 : existing.mode & 0o777
       const chmod = await this.engine.exec(alias, `chmod ${mode.toString(8)} -- ${quoteShellArg(temporary)}`, { timeoutMs: 10_000, signal })

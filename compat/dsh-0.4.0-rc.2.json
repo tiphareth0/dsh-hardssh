@@ -1,0 +1,26 @@
+{
+  "name": "dsh-0.4.0-rc.2",
+  "description": "Production-tested DSH 0.4.0 release-candidate component line (Cordis 4.3, SettingsForms, new FileSystem methods).",
+  "packages": {
+    "@deepseek-ai/cordis": "4.3.0",
+    "@deepseek-ai/dsh-client-connection": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-client-locale": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-layout": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-settings": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-sidebar": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-sidebar-right": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-slots": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-fs": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-fs-local": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-fs-patch": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-fs-sandbox": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-host-webserver": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-settings": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-subprocess": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-subprocess-local": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-system-prompt": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-timeout": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-tools": "0.4.0-rc.2",
+    "@deepseek-ai/schemastery": "^3.18.2"
+  }
+}
