@@ -2,7 +2,7 @@
  * Browser-side API clients: the /api/dsh-hardssh route family (SSH workspace
  * CRUD, remote dir browsing, workspace file ops) plus the two /api/dsh-ssh
  * endpoints the config dialog needs (host create + test). Plain fetch, same
- * origin 鈥?the only data path the panel components use.
+ * origin — the only data path the panel components use.
  */
 
 import { HttpApiError, buildQuery, readJson, type HttpErrorBody } from '../client-http.ts'

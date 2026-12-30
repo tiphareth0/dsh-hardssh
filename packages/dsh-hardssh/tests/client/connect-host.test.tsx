@@ -39,8 +39,13 @@ vi.mock('../../src/client/ssh/panel/ConnectionErrorDialog.tsx', () => ({
     return null
   },
 }))
-vi.mock('../../src/client/ssh/panel/HostFingerprintDialog.tsx', () => ({
-  HostFingerprintDialog: () => null,
+  vi.mock('../../src/client/ssh/panel/HostFingerprintDialog.tsx', () => ({
+    HostFingerprintDialog: (props: { onTrusted: () => void }) => {
+      setTimeout(() => {
+        try { props.onTrusted() } catch { /* unmount timing in jsdom */ }
+      }, 0)
+      return null
+    },
 }))
 
 function testResult(partial: Partial<TestResult>): TestResult {
@@ -76,7 +81,40 @@ describe('connectHost lifecycle events', () => {
   })
 })
 
-describe('connectHost wrong-password re-prompt', () => {
+  describe('connectHost wrong-password re-prompt', () => {
+    it('probes after the THIRD credential submission instead of discarding it at the loop edge', async () => {
+      const testHost = vi.fn()
+        .mockResolvedValueOnce(testResult({ code: 'NEEDS_PASSWORD', secret: 'password' }))
+        .mockResolvedValueOnce(testResult({ error: 'Authentication failure.' }))
+        .mockResolvedValueOnce(testResult({ error: 'Authentication failure.' }))
+        .mockResolvedValueOnce(testResult({ ok: true }))
+      const api = fakeApi({ testHost })
+      await expect(connectHost(api, 'third-try-host')).resolves.toBe(true)
+      // Initial probe + one probe after each of the three submissions.
+        expect(testHost).toHaveBeenCalledTimes(4)
+      expect(secretReasons).toHaveLength(3)
+      expect(failureDetails).toEqual([])
+    }, 10_000)
+
+    it('does not count host-key confirmation rounds against password attempts', async () => {
+      const { SshApiError } = await import('../../src/client/ssh/api.ts')
+      const testHost = vi.fn()
+        .mockRejectedValueOnce(new SshApiError('host key unknown', 500, {
+          error: 'host key unknown',
+          code: 'HOST_KEY_UNKNOWN',
+          hostKeyFingerprint: 'SHA256:unknown',
+        }))
+        .mockResolvedValueOnce(testResult({ code: 'NEEDS_PASSWORD', secret: 'password' }))
+        .mockResolvedValueOnce(testResult({ error: 'Authentication failure.' }))
+        .mockResolvedValueOnce(testResult({ error: 'Authentication failure.' }))
+        .mockResolvedValueOnce(testResult({ ok: true }))
+      const api = fakeApi({ testHost })
+      await expect(connectHost(api, 'fingerprint-then-password-host')).resolves.toBe(true)
+      expect(testHost).toHaveBeenCalledTimes(5)
+      expect(secretReasons).toHaveLength(3)
+      expect(failureDetails).toEqual([])
+    }, 10_000)
+
   it('re-opens the password dialog with the SSH reason instead of the failure dialog', async () => {
     // Round 1: server needs a password (no prior reason). After the user
     // submits it, round 2 fails with an auth rejection; the gate must re-open

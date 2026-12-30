@@ -150,6 +150,9 @@ export function TransferTab({ api, alias, remoteRoot }: TransferTabProps) {
         })
       }, controller.signal)
       if (transferAbortRef.current !== controller || controller.signal.aborted) return
+      // A cancelled save picker resolves undefined: nothing was downloaded and
+      // no browser save should run.
+      if (result === undefined) return
       // Streamed downloads (File System Access API) were already saved; the
       // Blob fallback triggers a browser save here.
       if (!result.streamed && result.blob !== undefined) {

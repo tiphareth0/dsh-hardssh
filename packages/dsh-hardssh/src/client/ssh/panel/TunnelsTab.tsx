@@ -52,7 +52,7 @@ export function TunnelsTab({ api, alias }: TunnelsTabProps) {
     try {
       const list = await api.listTunnels()
       if (seq !== seqRef.current) return
-      setTunnels(list)
+        setTunnels(list.filter(tunnel => tunnel.alias === alias))
       setError(null)
     } catch (cause) {
       if (seq !== seqRef.current) return

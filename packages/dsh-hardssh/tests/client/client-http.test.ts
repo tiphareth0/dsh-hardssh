@@ -232,6 +232,28 @@ describe('HSSH-11/HSSH-17 client cancellation and terminal lifecycle', () => {
     expect(writable.close).not.toHaveBeenCalled()
   })
 
+  it('treats a cancelled save picker as cancellation (no Blob fallback, no body read)', async () => {
+    vi.stubGlobal('window', {
+      showSaveFilePicker: async () => {
+        const cancelled = new Error('The user aborted a request.')
+        cancelled.name = 'AbortError'
+        throw cancelled
+      },
+    })
+    const read = vi.fn()
+    const cancel = vi.fn(async () => undefined)
+    vi.stubGlobal('fetch', async () => ({
+      ok: true,
+      status: 200,
+      body: { getReader: () => ({ read, cancel }) },
+      headers: new Headers({ 'content-length': '7', 'content-disposition': 'attachment; filename="x.bin"' }),
+    }))
+    await expect(new SshApi().downloadFile('h1', '/srv/x.bin')).resolves.toBeUndefined()
+    // The response stream is cancelled immediately; nothing is buffered/saved.
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(read).not.toHaveBeenCalled()
+  })
+
   it('buffers bounded pre-ready input/latest resize and finalizes exit once', () => {
     class FakeWebSocket {
       static readonly CONNECTING = 0

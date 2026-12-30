@@ -155,6 +155,8 @@ export function DirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFlowInje
   const directoryRequestSequence = useRef(0)
   const createWorkspaceRequestSequence = useRef(0)
   const createHostRequestSequence = useRef(0)
+  /** dirPath before entering the browse view, restored by its Cancel button. */
+  const previousDirPathRef = useRef('')
 
   // Reset and re-locate on each open edge. Every async data source owns a
   // request sequence; cleanup invalidates outstanding work from this opening.
@@ -163,6 +165,7 @@ export function DirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFlowInje
     setChoice('menu')
     setHost('')
     setDirPath('')
+    previousDirPathRef.current = ''
     setTitle('')
     setDirEntries([])
     setLoading(false)
@@ -311,10 +314,12 @@ export function DirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFlowInje
     setLoading(true)
     setError(null)
     try {
-      for (let attempt = 0; attempt < 3; attempt++) {
+      let interactiveRetries = 0
+      for (;;) {
         try {
           const result = await props.listRemoteDir(alias, path)
           if (request !== directoryRequestSequence.current || !openRef.current) return
+          if (choice !== 'browsing') previousDirPathRef.current = dirPath
           setDirPath(result.path)
           setDirEntries(result.entries)
           setChoice('browsing')
@@ -327,12 +332,19 @@ export function DirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFlowInje
             setError(e instanceof Error ? e.message : String(e))
             return
           }
+          // Three connect rounds, and EVERY round that returns "connected" is
+          // followed by another listRemoteDir (the old loop dropped the final
+          // retry after its third ensureConnected()).
+          if (interactiveRetries >= 3) {
+            setError(tt('create.needConnect'))
+            return
+          }
+          interactiveRetries += 1
           const connected = await props.ensureConnected(alias)
           if (request !== directoryRequestSequence.current || !openRef.current) return
           if (!connected) return // user cancelled
         }
       }
-      if (request === directoryRequestSequence.current && openRef.current) setError(tt('create.needConnect'))
     } finally {
       if (request === directoryRequestSequence.current && openRef.current) setLoading(false)
     }
@@ -602,7 +614,10 @@ export function DirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFlowInje
               ))}
             </div>
             <div className={css.dialogActions} style={{ gridColumn: '1' }}>
-              <button type="button" className={css.button} disabled={loading} onClick={() => setChoice('ssh')}>{tt('create.cancel')}</button>
+              <button type="button" className={css.button} disabled={loading} onClick={() => {
+                setDirPath(previousDirPathRef.current)
+                setChoice('ssh')
+              }}>{tt('create.cancel')}</button>
               <button type="button" className={`${css.button} ${css.buttonPrimary}`} disabled={loading} onClick={() => setChoice('ssh')}>
                 {tt('flow.useThisDir')}
               </button>

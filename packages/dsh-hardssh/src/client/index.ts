@@ -27,7 +27,7 @@ import { registerWorkspacePanel } from './workspace-panel-entry.tsx'
 import { migrateLegacySessionMemory } from './migrate.ts'
 import { DirectoryFlow } from './directory-flow.tsx'
 import { connectHost, subscribeConnectState } from './connect-host.ts'
-import { mountWorkspaceBadges } from './workspace-badges.ts'
+import { mountWorkspaceBadges, type WorkspaceBadgesHandle } from './workspace-badges.ts'
 import { mountWorkspaceFilesPathRemap } from './workspace-files-path.ts'
 import { joinShellWorkspaces, titleDrift, type ShellWorkspace } from './workspace-title-sync.ts'
 import { makeAnchorAliasResolver, mountSessionConnectGate, type SessionGateList } from './session-connect-gate.ts'
@@ -95,11 +95,17 @@ function shellWorkspacesService(ctx: ClientContext): ShellWorkspacesService | un
 }
 
 /** The shell's workspace rows (id/title/path), or [] when unavailable. */
-function shellWorkspaceItems(service: ShellWorkspacesService | undefined): ShellWorkspace[] {
+  function shellWorkspaceItems(service: ShellWorkspacesService | undefined): ShellWorkspace[] {
   const snapshot = service?.getSnapshot?.()
   const items = (snapshot as { items?: unknown } | undefined)?.items
   return Array.isArray(items) ? (items as ShellWorkspace[]) : []
-}
+  }
+
+  function sameAliasSet(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
+    if (left.size !== right.size) return false
+    for (const alias of left) if (!right.has(alias)) return false
+    return true
+  }
 /** Apply the browser half. */
 export function apply(ctx: ClientContext): void {
   const api = new WorkspaceApi()
@@ -211,10 +217,14 @@ export function apply(ctx: ClientContext): void {
     // server currently holds a pooled connection. The shell still exposes no
     // row-decoration slot, so this stays the documented DOM extension it always
     // was (MutationObserver self-heal), unlike the session list below.
-    let badgesDispose: (() => void) | undefined
+    let badgesHandle: WorkspaceBadgesHandle | undefined
     let filesPathDispose: (() => void) | undefined
     let connectedAliases: ReadonlySet<string> = new Set<string>()
     let connectingAliases: ReadonlySet<string> = new Set<string>()
+    /** Last workspace mount fingerprint + connection sets applied to the badge pass. */
+    let badgeWorkspaceFingerprint: string | undefined
+    let badgeConnectedAliases: ReadonlySet<string> = new Set<string>()
+    let badgeConnectingAliases: ReadonlySet<string> = new Set<string>()
     // The shell's own workspace list (dsh-api-workspace-controller). It is the
     // only place that knows the shell workspace id (the row's `data-row-key`) and
     // the title the user just renamed natively.
@@ -268,33 +278,50 @@ export function apply(ctx: ClientContext): void {
         for (const [shellId, record] of joinShellWorkspaces(workspaces, shellWorkspaces)) {
           if (!byWorkspaceId.has(shellId)) byWorkspaceId.set(shellId, { alias: record.alias, remoteRoot: record.remoteRoot })
         }
-        badgesDispose?.()
-        badgesDispose = mountWorkspaceBadges(workspaces.map((workspace) => ({
+        const workspaceViews = workspaces.map((workspace) => ({
           id: workspace.id,
           title: workspace.title,
           alias: workspace.alias,
           remoteRoot: workspace.remoteRoot,
           anchorPath: workspace.anchorPath,
-        })), connectedAliases, connectingAliases, byWorkspaceId)
-        // The native file panel's address (anchor) is rewritten to the remote
-        // root by the same workspace state (P1/UX-1).
-        filesPathDispose?.()
-        filesPathDispose = mountWorkspaceFilesPathRemap(workspaces.map((workspace) => ({
-          anchorPath: workspace.anchorPath,
-          remoteRoot: workspace.remoteRoot,
-        })))
+        }))
+        const byWorkspaceIdEntries = [...byWorkspaceId.entries()].sort(([left], [right]) => left.localeCompare(right))
+        const fingerprint = JSON.stringify([workspaceViews, byWorkspaceIdEntries])
+        if (badgesHandle === undefined || badgeWorkspaceFingerprint !== fingerprint) {
+          // Workspace membership/title/anchor changed (create, remove, rename):
+          // rebuild both DOM passes once. This is NOT the 3s poll path.
+          badgesHandle?.()
+          filesPathDispose?.()
+          badgesHandle = mountWorkspaceBadges(workspaceViews, connectedAliases, connectingAliases, byWorkspaceId)
+          // The native file panel's address (anchor) is rewritten to the remote
+          // root by the same workspace state (P1/UX-1).
+          filesPathDispose = mountWorkspaceFilesPathRemap(workspaces.map((workspace) => ({
+            anchorPath: workspace.anchorPath,
+            remoteRoot: workspace.remoteRoot,
+          })))
+          badgeWorkspaceFingerprint = fingerprint
+          badgeConnectedAliases = connectedAliases
+          badgeConnectingAliases = connectingAliases
+          return
+        }
+        const connectionsChanged = !sameAliasSet(connectedAliases, badgeConnectedAliases)
+          || !sameAliasSet(connectingAliases, badgeConnectingAliases)
+        if (!connectionsChanged) return
+        // Connection state changed while the workspace list did not: update
+        // badge colors/spinners in place, keeping the observer and DOM mounted.
+        badgesHandle.updateConnections(connectedAliases, connectingAliases)
+        badgeConnectedAliases = connectedAliases
+        badgeConnectingAliases = connectingAliases
       } catch (error) {
         console.warn('[dsh-hardssh] badge refresh failed:', error)
       }
     }
-    disposers.push(() => { badgesDispose?.(); filesPathDispose?.() })
+    disposers.push(() => { badgesHandle?.(); filesPathDispose?.() })
     // Same-source sync: no independent workspace fetch — the manager emits on
     // its 3s poll and on create/remove/rename. A native sidebar rename arrives
     // through the shell service instead, so its subscription repairs the title
     // (and therefore every title-keyed surface) as well.
     disposers.push(manager.subscribe(() => { adoptShellTitles(); refreshBadges() }))
-    const shellSubscription = shellService?.subscribe?.(() => { adoptShellTitles(); refreshBadges() })
-    if (shellSubscription !== undefined) disposers.push(shellSubscription)
     adoptShellTitles()
 
     // Connecting-state feed: while `connectHost` probes/prompts an alias the
@@ -312,12 +339,16 @@ export function apply(ctx: ClientContext): void {
     // Connection-state poll: badge colors AND the gate's pass cache both key off
     // "which servers have a live pooled transport right now".
     const refreshConnections = async (): Promise<void> => {
+      let next: ReadonlySet<string>
       try {
-        connectedAliases = new Set(await sshApi.connectedAliases())
+        next = new Set(await sshApi.connectedAliases())
       } catch (error) {
         console.warn('[dsh-hardssh] connection-state poll failed:', error)
-        connectedAliases = new Set<string>()
+        next = new Set<string>()
       }
+      // Identical poll: do nothing (no DOM scan, no badge/observer rebuild).
+      if (sameAliasSet(next, connectedAliases)) return
+      connectedAliases = next
       refreshBadges()
     }
     const connTimer = window.setInterval(() => { void refreshConnections() }, 3000)

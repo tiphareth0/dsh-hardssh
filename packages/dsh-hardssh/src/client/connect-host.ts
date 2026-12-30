@@ -27,8 +27,10 @@ import { tt } from './text.ts'
 /** A passed alias stays valid this long (trust is durable; the session password
  *  table lives in the host process for the session). */
 const GATE_TTL_MS = 5 * 60 * 1000
-/** Cap on interactive retry rounds (wrong password loops etc.). */
-const MAX_ATTEMPTS = 3
+  /** Cap on interactive retry rounds (wrong password loops etc.). */
+  const MAX_ATTEMPTS = 3
+  /** Separate cap for host-key confirmation rounds (does not consume password attempts). */
+  const MAX_FINGERPRINT_ROUNDS = 3
 
 /** alias → last successful probe timestamp (browser-session scope). */
 const passedAt = new Map<string, number>()
@@ -174,7 +176,13 @@ export function connectHost(api: SshApi, alias: string): Promise<boolean> {
   const attempt = (async (): Promise<boolean> => {
     let secretKind: 'password' | 'passphrase' | undefined
     let lastFailure: string | null = null
-    for (let i = 0; i < MAX_ATTEMPTS; i++) {
+    let credentialSubmissions = 0
+    let fingerprintRounds = 0
+    // Each credential prompt is one submission, and EVERY submission is followed
+    // by a real probe — including the third one. The prompt therefore lives in
+    // the failure branch; checking the cap before prompting is what lets the
+    // last provided password be validated instead of being discarded.
+    for (;;) {
       try {
         const result = await api.testHost(alias)
         if (result.ok) {
@@ -182,11 +190,16 @@ export function connectHost(api: SshApi, alias: string): Promise<boolean> {
           return true
         }
         if (result.code === 'NEEDS_PASSWORD' && (result.secret === 'password' || result.secret === 'passphrase')) {
-          const hadSecret = secretKind !== undefined
+          const hadSecret = credentialSubmissions > 0
           secretKind = result.secret
+          if (result.error !== undefined) lastFailure = result.error
+          if (credentialSubmissions >= MAX_ATTEMPTS) {
+            return reportConnectionFailure(alias, lastFailure ?? tt('gate.retryLimit'))
+          }
           // First prompt has no stale reason; every RE-prompt shows what the
           // previous attempt reported (a rejected credential loops back here).
           if (await promptSecret(api, alias, result.secret, hadSecret && lastFailure !== null ? lastFailure : undefined)) {
+            credentialSubmissions += 1
             lastFailure = null
             continue
           }
@@ -194,10 +207,12 @@ export function connectHost(api: SshApi, alias: string): Promise<boolean> {
         }
         lastFailure = result.error ?? 'connection failed'
         if (secretKind !== undefined) {
+          if (credentialSubmissions >= MAX_ATTEMPTS) return reportConnectionFailure(alias, lastFailure)
           // A credential was already entered but the server rejected it
           // (wrong password / auth denied) — re-open the password dialog with
           // the concrete reason instead of a bare failure.
           if (await promptSecret(api, alias, secretKind, lastFailure)) {
+            credentialSubmissions += 1
             lastFailure = null
             continue
           }
@@ -207,15 +222,26 @@ export function connectHost(api: SshApi, alias: string): Promise<boolean> {
       } catch (cause) {
         if (cause instanceof SshApiError && (cause.code === 'HOST_KEY_UNKNOWN' || cause.code === 'HOST_KEY_MISMATCH')) {
           const fingerprint = cause.hostKeyFingerprint ?? ''
-          if (fingerprint !== '' && await promptFingerprint(api, alias, fingerprint, cause.code === 'HOST_KEY_MISMATCH')) continue
           if (fingerprint === '') return reportConnectionFailure(alias, cause.message)
-          return false
+          if (fingerprintRounds < MAX_FINGERPRINT_ROUNDS) {
+            // Fingerprint confirmation has its own counter: it must not eat a
+            // password attempt, and the probe after it is a fresh round.
+            if (await promptFingerprint(api, alias, fingerprint, cause.code === 'HOST_KEY_MISMATCH')) {
+              fingerprintRounds += 1
+              continue
+            }
+            return false
+          }
+          // Too many untrusted-key rounds: report the last concrete error.
+          return reportConnectionFailure(alias, cause.message)
         }
         lastFailure = cause instanceof Error ? cause.message : String(cause)
         if (secretKind !== undefined) {
+          if (credentialSubmissions >= MAX_ATTEMPTS) return reportConnectionFailure(alias, lastFailure)
           // Credential already entered but this attempt failed — re-prompt with
           // the concrete reason instead of a bare failure.
           if (await promptSecret(api, alias, secretKind, lastFailure)) {
+            credentialSubmissions += 1
             lastFailure = null
             continue
           }
@@ -224,7 +250,6 @@ export function connectHost(api: SshApi, alias: string): Promise<boolean> {
         return reportConnectionFailure(alias, lastFailure)
       }
     }
-    return reportConnectionFailure(alias, lastFailure ?? tt('gate.retryLimit'))
   })()
 
   pending.set(alias, attempt)

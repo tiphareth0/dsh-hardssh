@@ -86,6 +86,76 @@ describe('DirectoryFlow request sequencing', () => {
 
     await act(async () => { root.unmount() })
   })
+
+  describe('DirectoryFlow SSH browse early-exit regressions', () => {
+    async function mountOnSshView(
+      listRemoteDir: ReturnType<typeof vi.fn>,
+      ensureConnected = vi.fn(async () => true),
+    ) {
+      const injected: DirectoryFlowInjected = {
+        pickDirectory: vi.fn(async () => null),
+        createSshWorkspace: vi.fn(),
+        listHosts: vi.fn(async () => [host('web-01')]),
+        createHost: vi.fn(),
+        listRemoteDir,
+        ensureConnected,
+      }
+      const callbacks = { busy: false, onPicked: vi.fn(), onCancel: vi.fn(), onError: vi.fn() }
+      const container = document.createElement('div')
+      document.body.appendChild(container)
+      const root = createRoot(container)
+      await act(async () => { root.render(<DirectoryFlow open {...callbacks} {...injected} />) })
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+      let menu = document.querySelector<HTMLElement>('[data-ssh-workspace-flow-menu]')!
+      await act(async () => { menu.querySelectorAll<HTMLButtonElement>('button')[1].click() })
+      menu = document.querySelector<HTMLElement>('[data-ssh-workspace-flow-menu]')!
+      const select = menu.querySelector<HTMLSelectElement>('select')!
+      await act(async () => {
+        select.value = 'web-01'
+        select.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      return { root, container, menu: () => document.querySelector<HTMLElement>('[data-ssh-workspace-flow-menu]')! }
+    }
+
+    it('probes again after the third ensureConnected() instead of reporting needConnect', async () => {
+      const listRemoteDir = vi.fn()
+        .mockRejectedValueOnce(Object.assign(new Error('need password'), { code: 'NEEDS_PASSWORD' }))
+        .mockRejectedValueOnce(Object.assign(new Error('need password'), { code: 'NEEDS_PASSWORD' }))
+        .mockRejectedValueOnce(Object.assign(new Error('need password'), { code: 'NEEDS_PASSWORD' }))
+        .mockResolvedValueOnce({ path: '/final/dir', entries: [] })
+      const ensureConnected = vi.fn(async () => true)
+      const { root, container, menu } = await mountOnSshView(listRemoteDir, ensureConnected)
+      await act(async () => {
+        menu().querySelectorAll<HTMLButtonElement>('button')[1].click()
+        await new Promise(resolve => setTimeout(resolve, 0))
+      })
+      expect(listRemoteDir).toHaveBeenCalledTimes(4)
+      expect(ensureConnected).toHaveBeenCalledTimes(3)
+      // DirectoryFlow renders through a portal into document.body.
+      expect(document.body.textContent).toContain('/final/dir')
+      await act(async () => { root.unmount() })
+    })
+
+    it('restores the pre-browse dirPath when the browse view Cancel button is clicked', async () => {
+      const listRemoteDir = vi.fn(async () => ({ path: '/browse/level', entries: [] }))
+      const { root, menu } = await mountOnSshView(listRemoteDir)
+      const input = menu().querySelectorAll<HTMLInputElement>('input')[0]!
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      await act(async () => {
+        setter.call(input, '/original/path')
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      await act(async () => {
+        menu().querySelectorAll<HTMLButtonElement>('button')[1].click()
+        await new Promise(resolve => setTimeout(resolve, 0))
+      })
+      expect(menu().textContent).toContain('/browse/level')
+      // Browsing view: Up, Cancel, UseThisDir (there are no directory rows).
+      await act(async () => { menu().querySelectorAll<HTMLButtonElement>('button')[1].click() })
+      expect(menu().querySelectorAll<HTMLInputElement>('input')[0]!.value).toBe('/original/path')
+      await act(async () => { root.unmount() })
+    })
+  })
 })
 
 describe('DirectoryFlow local branch robustness', () => {

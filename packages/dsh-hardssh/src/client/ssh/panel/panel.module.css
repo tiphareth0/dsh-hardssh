@@ -440,7 +440,7 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-/* --- modal (host form) 闂?dsh theme (light/dark following) ------------------ */
+/* --- modal (host form) — dsh theme (light/dark following) ------------------ */
 /* Follows the dsh --dsw-* tokens so the dialog matches the active GUI theme
    (light gray / white surface, dark text). Small radii, flat minimal
    DeepSeek-brand primary button, no glass, no glow. */

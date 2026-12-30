@@ -19,6 +19,14 @@ import { anchorLabels, replaceAnchorPaths } from './anchor-display.ts'
 
 const PROJECT_ROW_SELECTOR = '[class*="projectRow"]'
 const TITLE_SELECTOR = '[class*="title"]'
+/** Merge bursts of DOM mutations (streaming output, React updates) into one scan. */
+const MUTATION_DEBOUNCE_MS = 150
+
+/** Disposer plus an in-place connection-state update (no observer/remount). */
+export interface WorkspaceBadgesHandle {
+  (): void
+  updateConnections(connected?: ReadonlySet<string>, connecting?: ReadonlySet<string>): void
+}
 
 /** Render a small remote badge element. The cloud icon marks "remote";
  *  connected servers render in DeepSeek blue, disconnected stay gray; a
@@ -85,7 +93,9 @@ export function mountWorkspaceBadges(
   connected?: ReadonlySet<string>,
   connecting?: ReadonlySet<string>,
   byWorkspaceId?: ReadonlyMap<string, { alias: string; remoteRoot: string }>,
-): () => void {
+): WorkspaceBadgesHandle {
+  let connectedSet = connected
+  let connectingSet = connecting
   const byTitle = new Map<string, { alias: string; remoteRoot: string }>()
   const titleCounts = new Map<string, number>()
   for (const workspace of workspaces) {
@@ -138,9 +148,9 @@ export function mountWorkspaceBadges(
     if (row.title !== '') row.removeAttribute('title')
     const stale = titleEl.getAttribute('title')
     if (stale !== null && replaceAnchorPaths(stale, labels) !== stale) titleEl.removeAttribute('title')
-    const state = connecting?.has(target.alias) === true
+    const state = connectingSet?.has(target.alias) === true
       ? 'connecting'
-      : connected?.has(target.alias) === true ? 'connected' : 'disconnected'
+      : connectedSet?.has(target.alias) === true ? 'connected' : 'disconnected'
     if (existing !== null && existing.isConnected) {
       // Update the existing badge in place so a connect-state flip (spinner ⇄
       // cloud) is visible without remounting the whole row.
@@ -188,17 +198,37 @@ export function mountWorkspaceBadges(
   }
 
   // Watch the whole document for the sidebar column arriving / re-rendering and
-  // for the shell's tooltip bubble mounting on hover.
-  const observer = new MutationObserver(() => { scan(); patchTooltips() })
+  // for the shell's tooltip bubble mounting on hover. Debounced: streaming
+  // output must not scan the entire sidebar on every mutation.
+  let debounceTimer: ReturnType<typeof setTimeout> | undefined
+  const scheduleScan = (): void => {
+    if (debounceTimer !== undefined) clearTimeout(debounceTimer)
+    debounceTimer = setTimeout(() => {
+      debounceTimer = undefined
+      scan()
+      patchTooltips()
+    }, MUTATION_DEBOUNCE_MS)
+  }
+  const observer = new MutationObserver(scheduleScan)
   observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['title'] })
   scan()
   patchTooltips()
 
-  return () => {
+  const dispose = (): void => {
     observer.disconnect()
+    if (debounceTimer !== undefined) clearTimeout(debounceTimer)
+    debounceTimer = undefined
     // Remove injected badges.
     for (const badge of document.querySelectorAll<HTMLElement>('[data-ssh-badge]')) {
       badge.remove()
     }
   }
+  const handle = dispose as WorkspaceBadgesHandle
+  handle.updateConnections = (nextConnected, nextConnecting) => {
+    connectedSet = nextConnected
+    connectingSet = nextConnecting
+    // Update badge state/color in place; the observer and its scan timer stay.
+    scan()
+  }
+  return handle
 }

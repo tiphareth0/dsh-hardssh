@@ -297,7 +297,7 @@ export class SshApi {
     remotePath: string,
     onProgress?: (progress: TransferProgress) => void,
     signal?: AbortSignal,
-  ): Promise<{ blob?: Blob; filename: string; streamed: boolean; bytes: number }> {
+  ): Promise<{ blob?: Blob; filename: string; streamed: boolean; bytes: number } | undefined> {
     const response = await fetch(SSH_API.download + query({ alias, remotePath }), { signal })
     // The success path is a raw byte stream, but the error path is the same
     // JSON body as every other route — the shared transport parses it, so the
@@ -340,8 +340,17 @@ export class SshApi {
           streamed = true
         }
       } catch (error) {
-        // A user-cancelled picker falls back to Blob. An operation abort must
-        // not continue into memory or later trigger a browser save.
+        // A user-cancelled save picker is a cancellation, NOT a fallback
+        // condition: never download the whole file into memory / trigger the
+        // Blob save path after the operator declined to choose a destination.
+        const isAbort = (typeof DOMException !== 'undefined' && error instanceof DOMException && error.name === 'AbortError')
+          || (error as { name?: string } | null | undefined)?.name === 'AbortError'
+        if (isAbort) {
+          await reader.cancel(error).catch(() => undefined)
+          return undefined
+        }
+        // An operation abort must not continue into memory or later trigger a
+        // browser save either.
         if (signal?.aborted === true) throw error
       }
       for (;;) {

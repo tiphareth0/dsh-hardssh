@@ -71,15 +71,39 @@ export function TerminalTab({ api, alias }: TerminalTabProps) {
 
   // Keep the terminal fitted to its container while connected.
   useEffect(() => {
-    const onResize = (): void => {
+    const container = containerRef.current
+    const fitNow = (): void => {
       const term = termRef.current
       const fit = fitRef.current
       if (term === null || fit === null) return
-      fit.fit()
-      connRef.current?.resize(term.cols, term.rows)
+      try {
+        fit.fit()
+        connRef.current?.resize(term.cols, term.rows)
+      } catch {
+        // A hidden/zero-sized container can reject fit(); the next resize retries.
+      }
     }
-    window.addEventListener('resize', onResize)
-    return () => { window.removeEventListener('resize', onResize) }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const scheduleFit = (): void => {
+      if (timer !== undefined) clearTimeout(timer)
+      timer = setTimeout(() => {
+        timer = undefined
+        fitNow()
+      }, 60)
+    }
+    let observer: ResizeObserver | undefined
+    if (container !== null && typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(scheduleFit)
+      observer.observe(container)
+    } else {
+      // Older environments without ResizeObserver keep working via window resize.
+      window.addEventListener('resize', scheduleFit)
+    }
+    return () => {
+      if (timer !== undefined) clearTimeout(timer)
+      observer?.disconnect()
+      if (observer === undefined) window.removeEventListener('resize', scheduleFit)
+    }
   }, [])
 
   const connect = (): void => {
@@ -89,40 +113,52 @@ export function TerminalTab({ api, alias }: TerminalTabProps) {
     if (status.kind === 'connecting' || status.kind === 'connected') return
     teardown()
     setStatus({ kind: 'connecting' })
-    const term = new Terminal({
-      convertEol: false,
-      cursorBlink: true,
-      fontSize: 13,
-      fontFamily: 'Menlo, Consolas, "Liberation Mono", monospace',
-      theme: { background: '#0b0e14', foreground: '#d8dee9', cursor: '#a3b8d0' },
-    })
-    const fit = new FitAddon()
-    term.loadAddon(fit)
-    term.open(container)
-    fit.fit()
-    // The WebSocket can be OPEN before the remote shell exists. Keep xterm
-    // input disabled until the protocol's ready frame; the API also keeps a
-    // bounded pre-ready queue as a defensive race buffer.
-    term.options.disableStdin = true
-    const connection = api.openTerminal(target, term.cols, term.rows)
-    termRef.current = term
-    fitRef.current = fit
-    connRef.current = connection
-    let settled = false
-    const dataSub = term.onData(data => { connection.send(data) })
-    connection.onReady = () => {
-      term.options.disableStdin = false
-      setStatus({ kind: 'connected', alias: target })
-    }
-    connection.onOutput = data => { term.write(data) }
-    connection.onExit = (code, error) => {
-      if (settled) return
-      settled = true
-      dataSub.dispose()
+    let term: Terminal | undefined
+    try {
+      term = new Terminal({
+        convertEol: false,
+        cursorBlink: true,
+        fontSize: 13,
+        fontFamily: 'Menlo, Consolas, "Liberation Mono", monospace',
+        theme: { background: '#0b0e14', foreground: '#d8dee9', cursor: '#a3b8d0' },
+      })
+      const fit = new FitAddon()
+      term.loadAddon(fit)
+      term.open(container)
+      fit.fit()
+      // The WebSocket can be OPEN before the remote shell exists. Keep xterm
+      // input disabled until the protocol's ready frame; the API also keeps a
+      // bounded pre-ready queue as a defensive race buffer.
       term.options.disableStdin = true
-      connRef.current = null
-      // Keep the last output visible; input is now disabled.
-      setStatus({ kind: 'exited', alias: target, detail: error })
+      const connection = api.openTerminal(target, term.cols, term.rows)
+      termRef.current = term
+      fitRef.current = fit
+      connRef.current = connection
+      let settled = false
+      const dataSub = term.onData(data => { connection.send(data) })
+      connection.onReady = () => {
+        term!.options.disableStdin = false
+        setStatus({ kind: 'connected', alias: target })
+      }
+      connection.onOutput = data => { term!.write(data) }
+      connection.onExit = (code, error) => {
+        if (settled) return
+        settled = true
+        dataSub.dispose()
+        term!.options.disableStdin = true
+        connRef.current = null
+        // Keep the last output visible; input is now disabled.
+        setStatus({ kind: 'exited', alias: target, detail: error })
+      }
+    } catch (error) {
+      // A synchronous xterm / socket construction failure must release the
+      // partially created terminal and leave the controls usable again.
+      const tracked = termRef.current === term
+      teardown()
+      if (!tracked) {
+        try { term?.dispose() } catch { /* already disposed */ }
+      }
+      setStatus({ kind: 'error', detail: error instanceof Error ? error.message : String(error) })
     }
   }
 

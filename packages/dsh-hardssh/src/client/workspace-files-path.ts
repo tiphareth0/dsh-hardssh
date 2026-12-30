@@ -23,7 +23,8 @@ import { normalizeDisplayPath, remapAnchorToRemote } from './anchor-display.ts'
  *  `dsh-client-ui-sidebar-files`, verified in the 0.1.5-rc.1 bundle). */
 const PANEL_SELECTOR = '[data-files-root]'
 /** The header element whose `title` carries the panel root. */
-const ROOT_TITLE_SELECTOR = '[title]'
+const ROOT_TITLE_SELECTOR = '[title], [data-hardssh-original-anchor]'
+const MUTATION_DEBOUNCE_MS = 150
 
 /**
  * Mount the address-rewrite pass. Scans the document for native file panels
@@ -46,10 +47,17 @@ export function mountWorkspaceFilesPathRemap(
     const root = panel.getAttribute('data-files-root') ?? ''
     const owner = byRoot.get(normalizeDisplayPath(root))
     if (owner === undefined) return
-    // The header `.path` element is the one whose `title` equals the root.
+    // The header `.path` element is the one whose ORIGINAL anchor equals the
+    // root. Once rewritten its `title` is the remote address, so a stable
+    // custom attribute keeps it findable on every later scan.
     const pathEl = [...panel.querySelectorAll<HTMLElement>(ROOT_TITLE_SELECTOR)]
-      .find(element => normalizeDisplayPath(element.getAttribute('title') ?? '') === normalizeDisplayPath(root))
+      .find(element => normalizeDisplayPath(
+        element.getAttribute('data-hardssh-original-anchor') ?? element.getAttribute('title') ?? '',
+      ) === normalizeDisplayPath(root))
     if (pathEl === undefined) return
+    if (pathEl.getAttribute('data-hardssh-original-anchor') !== root) {
+      pathEl.setAttribute('data-hardssh-original-anchor', root)
+    }
     const base = remapAnchorToRemote(root, owner.remoteRoot, root)
     if (pathEl.title !== base) pathEl.title = base
     const text = pathEl.textContent ?? ''
@@ -61,9 +69,20 @@ export function mountWorkspaceFilesPathRemap(
     for (const panel of document.querySelectorAll(PANEL_SELECTOR)) decorate(panel)
   }
 
-  const observer = new MutationObserver(() => { scan() })
+  let debounceTimer: ReturnType<typeof setTimeout> | undefined
+  const observer = new MutationObserver(() => {
+    if (debounceTimer !== undefined) clearTimeout(debounceTimer)
+    debounceTimer = setTimeout(() => {
+      debounceTimer = undefined
+      scan()
+    }, MUTATION_DEBOUNCE_MS)
+  })
   observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['title'] })
   scan()
 
-  return () => { observer.disconnect() }
+  return () => {
+    observer.disconnect()
+    if (debounceTimer !== undefined) clearTimeout(debounceTimer)
+    debounceTimer = undefined
+  }
 }

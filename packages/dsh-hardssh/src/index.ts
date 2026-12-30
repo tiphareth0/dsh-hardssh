@@ -479,12 +479,13 @@ export function localGuidance(): string {
 /**
  * SSH-bound-session branch of the announcement.
  *
- * The tool facts here must match the seams. read/write/edit route through
- * `SwitchFileSystem` (server data remote, client-declared local roots local).
- * glob/grep do NOT: they run the CLIENT's bundled ripgrep through
- * `ctx.subprocess`, which cannot see the remote workspace, so the subprocess
- * facade refuses that combination and points here to the remote tools. `pwsh`
- * is a client-native binary and runs on this machine.
+   * The tool facts here must match the seams. read/write/edit route through
+   * `SwitchFileSystem` (server data remote, client-declared local roots local).
+   * glob/grep run the CLIENT's bundled ripgrep through `ctx.subprocess`; in a
+   * bound session the subprocess facade's workspace-search bridge intercepts
+   * that invocation and serves it against the remote workspace (native rg on
+   * the server when present, the find/grep or SFTP ladder otherwise) — it is
+   * NOT refused. `pwsh` is a client-native binary and runs on this machine.
  *
  * Exported for the guidance test.
  */
