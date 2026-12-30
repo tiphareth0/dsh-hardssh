@@ -2,20 +2,19 @@
 
 > 自 v0.1.2 起开始记录；更早的迭代版本见 Git 提交历史。
 
-## v0.3.0-alpha — 2026-12-31（2026-12-30 初版）
+## v0.3.0 — 2026-12-31
 
 ### 兼容性
 
-- **升级到 DSH 0.4.0-rc.2 / Cordis 4.3**：改用 `Context.root` symbol 获取根 scope（不再访问 `ctx.root`）；补齐 0.4 `FileSystem` 契约（`writeBytes` / `patchText` / `deleteFile` / `moveFile` / `watch` / `processPathFromHostPath`）、显式 route auth、4 个 `directoryFlow` 槽位、`SettingsForms` 兼容探测与 `@deepseek-ai/dsh-fs-patch` 契约。`peerDependencies` 改为 `>=0.4.0-rc.2`；旧 0.1.x/0.2.x 线不再支持。
-- 新增 `compat/dsh-0.4.0-rc.2.json` 与 `tests/cordis-root-compat.test.ts`；CI 兼容矩阵只保留 `dsh-0.4.0-rc.2`。
+- **升级到 DSH 0.4.0-rc.2 / Cordis 4.3**：改用 `Context.root` symbol 获取根 scope（不再访问 `ctx.root`）；补齐 0.4 `FileSystem` 契约（`writeBytes` / `patchText` / `deleteFile` / `moveFile` / `watch` / `processPathFromHostPath`）、显式 route auth、4 个 `directoryFlow` 槽位、`SettingsForms` 兼容探测与 `@deepseek-ai/dsh-fs-patch` 契约。`peerDependencies` 调整为 `>=0.4.0-rc.2`，旧 0.1.x/0.2.x 线不再支持。
+- 新增 `compat/dsh-0.4.0-rc.2.json` 与 `tests/cordis-root-compat.test.ts`；CI 兼容矩阵收敛至 `dsh-0.4.0-rc.2`。
 
-### 通用底座架构（执行手册二：M2–M4）
+### 通用底座架构与扩展能力
 
-- **M2 瘦身与 A 类插件 0 修改闭环**：新增共享无 Node 依赖的 `src/shared/path-utils.ts`；新增 `src/runtime/{types,service,world-pool,workspace-ledger,workspace-model,workspace-projection,workspace-migration,call-context,ambient-hooks}.ts`，以 `WorkspaceLedger` 单账本 + 内部 `WorkspaceWorldPool` 承载 SSH world，通过 Cordis 服务 `ctx.workspaceRuntime` 提供统一 `WorkspaceTarget`（fs/subprocess/fsPromises/childProcess/transfer/network/状态订阅），且不向第三方暴露 Vault、凭据或 SshEngine。`SwitchSubprocessRuntime` 支持本地解析命令到远端裸命令还原、远端解析结果、ambient 远端回退、argv/env 锚点翻译（脚本 `-c` 不误改）；`SwitchFileSystem` 支持 ambient 路由与 sandboxPolicy 远端坐标翻译，`SshFileSystem` 强制 read-only/workspace-write 校验、自适应轮询 watch 与短 TTL SFTP 元数据缓存；新增可配置远端环境初始化（`envInitMode`/`envInitScript`/`pathPrepend`、`refreshRemoteEnvironment`）。宿主配置/连接池增加连接状态订阅，非幂等写断连结果不明返回 `REMOTE_DISCONNECTED_OUTCOME_UNKNOWN`。
-- **M3 公共 SDK 与 MCP over SSH**：新增 `src/sdk/`（fsPromises 10 方法 + errno 映射、childProcess spawn/execFile、StagingManager 哈希暂存/版本校验回写/LRU 清理、引用计数 PortForwardManager、`exposeRemoteHttpMcp`）与 `src/mcp-bridge/`（stdio Transport、带随机 Bearer token 的环回 WebSocket 桥、descriptor `0600`、`dsh-hardssh-mcp-bridge` CLI）；主插件自动启动并在卸载时关闭桥接服务；新增 `./runtime` 与 `./mcp-bridge` 导出。`WorkspaceTarget.fsPromises()` 通过 hooks 使用原生 `engine.mkdir` / `engine.rm`；直接调用 `createFsPromisesAdapter()` 且不传 hooks 时，仍受 DSH `FileSystem` 无 mkdir/rmdir 原语限制（mkdir marker / 有限递归 rm），已在文档中标注。
-- **M4 Plane 1 `ctx.execHosts` 桥接**：新增 `src/exec-host-bridge/`（动态解析 daemon banner/SHA-256、基于 ssh2 的 `ExecHostTransport` open/copy、Node 版本探测、无 Node 返回 `EXEC_HOST_SSH_NODE_NOT_FOUND`、`agent/created` 绑定与失败不阻断回落 Plane 2、冲突检测、健康状态 `execHostBridge`）；插件配置新增 `execHostBridge: 'auto' | 'off'`。官方 exec-host 实验包（`dsh-exec-host` / `dsh-exec-host-policy` / `dsh-fs-exec-host` / `dsh-exec-host-ssh` / `dsh-exec-host-ssh-config` / `dsh-client-ui-exec-host`）已作为精确 `0.4.0-rc.2` `devDependencies` 安装（仅开发测试使用，不随包发布给用户，也不写入 peerDependencies）；新增 `@deepseek-ai/dsh-session-data@0.4.0-rc.2` devDependency 满足官方 session-store peer。新增真实官方 daemon + `ExecHostRegistry` + `ExecHostFiles` 端到端测试，以及真实 `ExecHostPolicyService` 经 `agent/created` 自动绑定与失败回滚测试；官方 daemon 的 Node 要求为 `^24.22.3 || >=26.13.1`，本机开发/测试 Node 已升级至 v26.15.1，真实协议测试不再使用 `nodeRange` 覆盖；另以模拟 v24.19.0 验证了不支持 Node 时正确返回 `EXEC_HOST_SSH_NODE_NOT_FOUND`。
-- **结构拆分与客户端统一**：删除 `src/base/**`、`src/providers/local/**`、`src/backend.ts`、旧 `WorkspaceProvider` / `WorkspaceProviderRegistry` / `WorkspaceRouter` / `WorkspaceCore` 及 `./base`、`./workspace` 导出；账本/模型/迁移/投影与 `WorkspaceWorldPool` 收敛到 `src/runtime/`；`connection/manager.ts` 拆为 `types/auth/dial/exec/manager`，`ssh/routes.ts` 拆为 `routes/*`，`sftp/service.ts` 拆为 `channel/ops/cache/facade`，`directory-flow` 抽出复用 `HostFormDialog` 的 `AddHostDialog`。客户端新增 `i18n.ts`（`{name}` 占位符 + `ctx.locale` 响应式重绘）与共享 `connection-status-store.ts`（单一 3s 轮询）；清理未使用 locale key、CSS 类、protocol 类型、`searchNames()` 与 `compareWorkspaceShadow()`。当前完整套件：99 个测试文件 / 875 通过 / 4 跳过。
-- **审计修复（2026-12-31）**：`WorkspaceRuntimeServiceImpl` 用 `#private` 隐藏 ledger/worldPool/engine，`sdk/index` 不再导出实现；ambient hook 改挂 `tools/execute`；exec-host `agent/created` 钩子返回可等待 Promise、瞬时探测错误不再污染 host、daemon 原子上传；MCP 桥增加 commandPolicy、pre-ready 缓冲上限、stdin 半关闭；Vault rekey/lock 竞态、staging legacy 迁移、`fsPromises.realpath` ENOENT、StagingManager 相对路径/Windows 保留名、`path-utils` `..` 逃逸、MOTD sentinel、`~/.ssh/config`-only 上传和 `refresh-env` 路由等修复均有回归测试覆盖；`WorkspaceWorldPool` 恢复旧 `ssh:<id>:` namespace 解码并增加路由/失效回归测试。当前 `typecheck` 通过、`test:all` 99 文件 / 875 通过 / 4 跳过、`build` 通过，DSH 0.4 烟雾验证三行插件 `state=2`、21 条路由显式 auth。
+- **统一工作区运行时与零改动路由闭环**：新增共享无 Node 依赖的 `src/shared/path-utils.ts` 及 `src/runtime/`（`WorkspaceLedger` 单账本 + 内部 `WorkspaceWorldPool` + 公开 Cordis 服务 `ctx.workspaceRuntime`），对外提供统一的 `WorkspaceTarget`（`fs` / `subprocess` / `fsPromises` / `childProcess` / `transfer` / `network` / 状态订阅），并以 `#private` 隔离底层账本、连接池、Vault 与 `SshEngine`。`SwitchSubprocessRuntime` 与 `SwitchFileSystem` 支持 `tools/execute` ambient 路由、本地解析命令到远端裸命令还原、argv/env 锚点翻译与 `sandboxPolicy` 远端坐标映射；`SshFileSystem` 支持只读/工作区写校验、自适应轮询 watch 与短 TTL SFTP 元数据缓存；新增可配置远端环境初始化（`envInitMode` / `envInitScript` / `pathPrepend`、`refreshRemoteEnvironment`）及断连不确定结果码 `REMOTE_DISCONNECTED_OUTCOME_UNKNOWN`；`WorkspaceWorldPool` 同时兼容新格式 `wfs://<id>/` 与旧格式 `ssh:<id>:` 命名空间解码。
+- **公共 SDK 与 MCP over SSH**：新增 `src/sdk/`（`fsPromises` 10 方法与 `errno` 映射、`childProcess` `spawn`/`execFile`、`StagingManager` 哈希暂存/版本校验回写/LRU 清理、引用计数 `PortForwardManager`、`exposeRemoteHttpMcp`）与 `src/mcp-bridge/`（stdio 传输、带随机 Bearer token 与 `0600` 描述符的环回 WebSocket 桥、命令策略校验、pre-ready 缓冲上限与 stdin 半关闭、`dsh-hardssh-mcp-bridge` CLI）；新增 `./runtime` 与 `./mcp-bridge` 导出。
+- **可选 `ctx.execHosts` 桥接**：新增 `src/exec-host-bridge/`（动态解析 daemon banner/SHA-256、基于 ssh2 的 `ExecHostTransport` 与原子上传、Node 版本探测、缺失兼容 Node 时返回 `EXEC_HOST_SSH_NODE_NOT_FOUND`、`agent/created` 自动绑定并在失败时透明回落接缝路由、冲突检测与健康检查）；新增插件配置 `execHostBridge: 'auto' | 'off'`。
+- **模块瘦身与客户端统一**：移除 `src/base/**`、`src/providers/local/**`、`src/backend.ts` 以及旧 `WorkspaceProvider` / `WorkspaceProviderRegistry` / `WorkspaceRouter` / `WorkspaceCore` 与 `./base`、`./workspace` 导出；拆分连接管理、路由、SFTP 与目录流弹窗组件；客户端新增响应式 `i18n.ts` 与共享 `connection-status-store.ts`（单一 3s 轮询）。
 
 ### 后端修复与加固
 
@@ -32,9 +31,9 @@
 
 ### 文档与隐私
 
-- 测试夹具、示例与 changelog 中的真实账号/课题/主机标识替换为中性合成数据（`alice` / `demo-host` / `demo-app`）；隐私扫描零命中。
-- README 旧截图引用已移除并标记 `TODO(human)`——旧截图含真实别名/旧版 UI，已从仓库删除；待人工补充脱敏后的 0.4.0 截图。
-- `SECURITY.md` 与 `SECURITY-SCAN-FINDINGS.md` 按实际实现修正：`~/.ssh/config` 只读、私钥仅在认证时按规则读取且不写盘/不泄漏、显式 SSH 运维能力不受工作区根限制、Vault 加密与目录拒绝访问的实际行为。
+- 测试夹具、示例与更新日志中的真实账号/主机标识已替换为中性合成数据（`alice` / `demo-host` / `demo-app`）。
+- 重写 `README.md`、`README.en.md`、`packages/dsh-hardssh/README.md` 与 `SKILLS.md`，补充 DSH Desktop 内置插件页面安装流程与 `0.3.0` 公共 SDK 说明，并移除旧版界面截图。
+- `SECURITY.md` 与 `SECURITY-SCAN-FINDINGS.md` 按 `0.3.0` 实际实现更新：明确 `~/.ssh/config` 只读、私钥认证规则、MCP 桥接环回令牌、`WorkspaceTarget` 凭据隔离及可选 `exec-host` 桥接边界。
 
 ## v0.2.9 — 2026-11-06
 

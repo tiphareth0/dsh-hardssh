@@ -2,7 +2,7 @@
 
 Each `dsh-*.json` here is one **coherent** set of `@deepseek-ai/*` versions to run
 the plugin against. `scripts/compat/apply-set.mjs` applies a set to an ephemeral
-checkout (devDependencies + root `pnpm.overrides`), which is exactly what
+checkout (`devDependencies` + `pnpm-workspace.yaml` `overrides`), which is exactly what
 `.github/workflows/compat.yml` does per matrix leg.
 
 Rules:
@@ -18,8 +18,8 @@ Rules:
 
 | Set | Result |
 |---|---|
-| `dsh-0.4.0-rc.2.json` | ✅ passes — **current and only supported line** (plugin `0.3.0-alpha`; Cordis 4.3, Node 22.19 / 24) |
-| `dsh-0.1.5-rc.1.json` | historical only (not in the declared range or CI matrix since `0.3.0-alpha`) |
+| `dsh-0.4.0-rc.2.json` | ✅ passes — **current and only supported line** (plugin `0.3.0`; Cordis 4.3, Node 22.19 / 24) |
+| `dsh-0.1.5-rc.1.json` | historical only (not in the declared range or CI matrix since `0.3.0`) |
 | `dsh-0.1.5-rc.2.json` | historical only |
 | `dsh-0.1.6-alpha.1.json` | historical only |
 | `dsh-0.1.6-alpha.2.json` | historical only |
@@ -27,7 +27,7 @@ Rules:
 
 ### Supported range
 
-Since `0.3.0-alpha` the plugin targets the DSH 0.4 line only. The declared peer
+Since `0.3.0` the plugin targets the DSH 0.4 line only. The declared peer
 range `>=0.4.0-rc.2` matches the passing `dsh-0.4.0-rc.2.json` set; older 0.1.x /
 0.2.x sets are kept for history and are **not** claimed by the current package.
 Re-checking a set (or changing the range) is a deliberate, evidence-backed change:

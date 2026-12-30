@@ -17,11 +17,11 @@ jobs:
       fail-fast: false
       matrix:
         node: ['22.19.0', '24']
-          # Since 0.3.0-alpha the plugin targets the DSH 0.4 line only. Every leg
-          # runs typecheck + the default suite; `test:all` runs once on node 24.
-          # Older 0.1.x/0.2.x sets remain under compat/ as historical records
-          # (see compat/README.md) but are no longer matrix legs.
-          dsh: ['dsh-0.4.0-rc.2']
+        # Since 0.3.0 the plugin targets the DSH 0.4 line only. Every leg
+        # runs typecheck + the default suite; `test:all` runs once on node 24.
+        # Older 0.1.x/0.2.x sets remain under compat/ as historical records
+        # (see compat/README.md) but are no longer matrix legs.
+        dsh: ['dsh-0.4.0-rc.2']
 
     steps:
       - uses: actions/checkout@v4
@@ -46,7 +46,7 @@ jobs:
         run: pnpm test
 
       - name: Test complete suite once
-          if: matrix.node == '24' && matrix.dsh == 'dsh-0.4.0-rc.2'
+        if: matrix.node == '24' && matrix.dsh == 'dsh-0.4.0-rc.2'
         run: pnpm test:all
 
       - name: Build

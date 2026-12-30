@@ -1,7 +1,5 @@
 # SKILLS
 
-插件适配手册（写给 agent）：**[packages/dsh-hardssh/SKILLS.md](./packages/dsh-hardssh/SKILLS.md)**
+插件适配指南：**[packages/dsh-hardssh/SKILLS.md](./packages/dsh-hardssh/SKILLS.md)**
 
-用途：让任意 DSH 插件通过最少的接口替换，适配 SSH 工作区及其 session。
-包含判定命令、接口对照表（`node:fs` → `ctx.fs`、自建映射 → `ctx.workspaceRuntime`、自建句柄 → `WorkspaceTarget` 等）、
-可照抄代码片段与自检清单。
+面向需要将现有 DSH 插件适配到 SSH 工作区的开发者与 agent，涵盖判定方式、`ctx.fs` / `ctx.subprocess` / `ctx.workspaceRuntime` 接口替换、SDK 适配器、MCP over SSH 桥接以及验收清单。

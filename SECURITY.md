@@ -25,6 +25,9 @@ constraint set around it.
 |---|---|---|
 | HTTP REST (`/api/dsh-ssh/*`, `/api/dsh-hardssh/*`) | loopback peer **and** loopback `Host` header **and** same-origin (`Origin` / `Sec-Fetch-Site`) — a DNS-rebound page cannot reach it | `src/host-http.ts`, `src/routes.ts`, `src/ssh/routes/common.ts` (`guard()`) |
 | WebSocket terminal upgrade | the same loopback + same-origin check before `handleUpgrade` | `src/ssh/routes/terminal-ws.ts` |
+| MCP over SSH bridge | binds `127.0.0.1` only; requires a per-session random Bearer token stored in a `0600` descriptor file; enforces per-host `commandPolicy` before spawning remote MCP servers | `src/mcp-bridge/server.ts`, `scripts/mcp-bridge.mjs` |
+| Public workspace runtime SDK | third-party plugins receive `WorkspaceTarget` facades only; internal ledger, world pool, `SshEngine`, and Vault credentials stay in `#private` fields and are never exposed | `src/runtime/service.ts`, `src/sdk/index.ts` |
+| Optional `exec-host` bridge | disabled via `execHostBridge: 'off'`; verifies daemon SHA-256 and uploads atomically with `0700`/`0600` permissions; never downloads Node binaries onto remote hosts | `src/exec-host-bridge/daemon-loader.ts`, `src/exec-host-bridge/transport.ts` |
 | Host configuration | Plugin state is `~/.dsh/dsh-ssh.json`, written `0600` inside a `0700` directory. `~/.ssh/config` is a live **read-only** host source (`Host`/`HostName`/`Port`/`User`/`IdentityFile`/`ProxyJump`) and is never written back | `src/ssh/store.ts`, `src/ssh/ssh-config.ts` |
 | Credentials | **not persisted by default** (`secretStorage: none`): session memory only, reused for the lifetime of a pooled connection. Opt-in `vault` mode encrypts at rest with AES-256-GCM + scrypt (N=131072, r=8, p=1; per-entry nonce; min 8-char master password) in `~/.dsh/ssh-secrets/dsh-ssh-vault.json` (`0600` in a `0700` directory). Env auto-unlock is off unless `vaultAutoUnlock: env` is explicitly configured; the current and pre-relocation vault directories are denied to the fs seam even in a bound session | `src/ssh/vault.ts`, `src/fs.ts` (`deniedRoots`) |
 | Host identity | trust-on-first-use; a changed host key re-prompts | `src/ssh/…` |
@@ -69,7 +72,7 @@ The per-item list — every site the scanner matches, what it is, and who can re
 
 | Scanner finding | What the code actually is |
 |---|---|
-| `Shell command execution` — `src/ssh/capabilities/service.ts` | **Interface declaration** (`RemoteCapabilityDeps.exec`). No implementation, no shell, no `child_process`. The rule matches the method name. |
+| `Shell command execution` — `src/ssh/capabilities/service.ts`, `src/exec-host-bridge/transport.ts` | **Interface declarations** (`RemoteCapabilityDeps.exec`, `SshEngineLike.exec`). No implementation, no shell, no `child_process`. The rule matches the method name. |
 | `Shell command execution` — `src/ssh/engine.ts` | The SSH exec API: run one command on a **user-configured remote host** over the pooled connection, with a server-side budget so a timeout cannot orphan the remote process. Reached by the `ssh_exec` / `ssh_cluster` tools and by the loopback-only `/api/dsh-ssh/exec` route. |
 | `Child process module usage` — `src/sdk/child-process-adapter.ts` | **JSDoc comment only** describing the adapter shape. No `node:child_process` import (runtime or type-only) exists anywhere under `src/`; local commands delegate to DSH's `LocalSubprocessRuntime`, and remote commands run over SSH exec channels. |
 | `Reference to .ssh credentials` | UI hint strings now describe key paths generically, but `.ssh` references are also a real feature: read-only `~/.ssh/config` parsing and private-key reads during authentication. See section C of [SECURITY-SCAN-FINDINGS.md](./SECURITY-SCAN-FINDINGS.md) for the exact rules. |
@@ -90,9 +93,9 @@ otherwise.
 本插件的功能本身就是在**用户自行配置的远端主机**上执行命令、读写文件，因此静态扫描器必然会
 命中 `exec` 方法名、`child_process` 导入这类能力面条目——它们不是漏洞，也不是密钥或地址泄露：
 
-- 命中的两处 `exec` 只是**接口声明**，没有实现、没有 shell；
-- `ssh/engine.ts` 的 `exec` 是 SSH 命令 API，HTTP 入口限本机回环 + 同源，WebSocket 终端升级同
-  样先过这道闸；
+- `src/ssh/capabilities/service.ts` 与 `src/exec-host-bridge/transport.ts` 中命中的 `exec` 只是**接口声明**，没有实现、没有本地 shell；
+- `src/ssh/engine.ts` 的 `exec` 是远端 SSH 命令 API，HTTP 入口限本机回环 + 同源，WebSocket 终端升级同样先过该校验；MCP 桥接服务仅监听 `127.0.0.1` 并要求 `0600` 描述符中的随机 Bearer token，同时执行主机 `commandPolicy`；
+- 公开的 `ctx.workspaceRuntime` / `WorkspaceTarget` 不向第三方插件暴露 `SshEngine`、Vault 或凭据；可选的 `exec-host` 桥接仅以 SHA-256 校验并原子上传 daemon（`0700`/`0600`），不自动下载远端 Node；
 - `src/` 下没有任何 `node:child_process` 导入（仅 `src/sdk/child-process-adapter.ts` 的注释中提及该模块名）；本地命令委托给 DSH 内置的 `LocalSubprocessRuntime`，远端命令经 SSH 通道执行；
 - `.ssh` 相关命中包含真实能力：`~/.ssh/config` 按需只读解析（从不写回）；私钥文件只在认证时读取——显式 `keyPath`/`IdentityFile` 必须存在且不会回退到默认密钥，仅“密钥认证且未显式指定 keyPath”的主机才会探测默认 `~/.ssh/id_*`，密码认证主机不触碰默认私钥；无口令且已有密码或 agent 可用时会跳过加密默认私钥，否则提示输入口令。密钥材料只在内存中用于握手，插件不写入、不复制、不记录日志；
 - 测试里的 `127.0.0.1` 是**回环守卫的断言**本身，正是防 DNS rebinding / 跨站请求的回归用例。

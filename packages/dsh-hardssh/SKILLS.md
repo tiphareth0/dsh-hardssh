@@ -1,147 +1,142 @@
-# SKILLS — 把任意 DSH 插件适配到 SSH 工作区
+# SKILLS — 将 DSH 插件适配到 SSH 工作区
 
-> 写给 agent 的执行手册。目标：用**最少的接口替换**，让一个插件在 SSH 工作区及其 session 下正常工作。
-> 底座包：`@tiphareth/dsh-hardssh`（本包）。参考实现：`src/client/session-connect-gate.ts`、`src/client/ssh/session-target.ts`、`src/runtime/service.ts`、`src/runtime/world-pool.ts`。
->
-> **适用版本：`0.3.0-alpha` 起**。旧的 `ctx.workspaceCore`、`WorkspaceCore`、`WorkspaceConnection`、`WorkspaceRecord`、`WorkspaceProvider`、`WorkspaceProviderRegistry` 以及 `@tiphareth/dsh-hardssh/workspace`、`@tiphareth/dsh-hardssh/base` 均已移除；请使用 `ctx.workspaceRuntime` 和 `@tiphareth/dsh-hardssh/runtime`。
+本文档说明如何以最小改动将任意 DSH 插件适配到 `@tiphareth/dsh-hardssh` 提供的 SSH 工作区与会话模型。
 
-## 0. 先判断属于哪一类（决定要不要改）
+- **适用版本**：`0.3.0` 及以上（DSH `>=0.4.0-rc.2` / Cordis 4.3）。
+- **破坏性变更**：旧版 `ctx.workspaceCore`、`WorkspaceCore`、`WorkspaceConnection`、`WorkspaceRecord`、`WorkspaceProvider`、`WorkspaceProviderRegistry` 以及 `@tiphareth/dsh-hardssh/workspace`、`@tiphareth/dsh-hardssh/base` 已移除，统一迁移至 `ctx.workspaceRuntime` 与 `@tiphareth/dsh-hardssh/runtime`。
+- **参考实现**：`src/runtime/service.ts`、`src/runtime/world-pool.ts`、`src/client/session-connect-gate.ts`、`src/client/ssh/session-target.ts`。
 
-| 插件的做法 | 结论 |
+## 0. 判定是否需要改动
+
+| 插件当前实现 | 适配成本 |
 |---|---|
-| 通过 `ctx.fs` / `ctx.subprocess`（DSH 标准服务）或标准工具（read / write / edit / bash / pwsh…）访问文件与进程 | **0 改动**。seam 已被替换，路由自动生效 |
-| 依赖 **glob / grep** 做检索 | **0 改动**（0.2.5 起）。它们走 `dsh-tool-fs-search` 打包的 ripgrep，spawn 会被 subprocess seam 交给绑定的主机：宿主机有 rg 就跑同一条 argv，否则由搜索阶梯代答并投影成 rg 的输出形状。需要正则/显式预算时仍可用 `remote_search`，列目录用 `remote_ls` |
-| 直接 `import 'node:fs'` / `node:child_process`，或自建「本地/远端」状态、自建 workspace 句柄 | 需要改接口，按第 1～3 节替换 |
+| 通过 DSH 标准服务 `ctx.fs` / `ctx.subprocess` 或标准工具（`read` / `write` / `edit` / `bash` / `pwsh`）访问文件与进程 | **无需改动**。路由门面已按会话自动生效 |
+| 依赖 `glob` / `grep` 检索工作区 | **无需改动**。`dsh-tool-fs-search` 的 ripgrep 调用会经 subprocess 门面路由到远端（宿主机无 `rg` 时由搜索阶梯代答并保持输出格式）；需显式正则预算或目录列举时可使用 `remote_search` / `remote_ls` |
+| 直接调用 `node:fs` / `node:child_process`，自建「本地/远端」状态、workspace 句柄、本地临时文件或本地 HTTP/MCP 端口 | 需要按第 1～4 节替换接口 |
 
-判定命令（在插件源码根执行）：
+扫描插件源码以定位需替换点：
 
 ```sh
 rg -n "node:fs|node:child_process|from 'fs'|from 'child_process'|spawn\(|execFile\(" src
 rg -n "remote|isRemote|mode\s*[:=].*local" src
 ```
 
-命中即按对应小节替换。
+## 1. 文件与进程：切换至标准服务
 
-## 1. 文件 / 进程：改用底座已替换的 seam
+将直接的 Node 文件系统与进程调用替换为 DSH 标准服务：
 
-**把** 直接的 Node 文件与进程调用 **改为** DSH 标准服务：
-
-| 现在 | 改为 | 导入 |
+| 现有用法 | 替换为 | 来源 |
 |---|---|---|
 | `node:fs`、`node:fs/promises` | `ctx.fs`（`FileSystem`） | `@deepseek-ai/dsh-fs` |
-| `node:child_process`、`spawn`、`exec` | `ctx.subprocess`（`SubprocessRuntime`） | `@deepseek-ai/dsh-subprocess` |
+| `node:child_process`（`spawn` / `exec` / `execFile`） | `ctx.subprocess`（`SubprocessRuntime`） | `@deepseek-ai/dsh-subprocess` |
 
-改完后 **不需要**任何 SSH / 远端分支：`dsh-hardssh` 已通过 `cordis.patch.yml` 把这两个 seam 替换为路由门面，按 session 的 cwd 决定本机还是远端。
+替换后无需在插件内编写 SSH 分支；`dsh-hardssh` 通过 `cordis.patch.yml` 将两个服务替换为路由门面，按会话 `cwd` 自动分发到本机或远端。
 
 ```ts
-// before
-import { readFile } from 'node:fs/promises'
-const text = await readFile(target, 'utf8')
-
-// after —— ctx.fs 是 DSH FileSystem：先 resolve 得到 FsTarget，再读写
-const file = await ctx.fs.resolve(target)      // 远端会话自动解析到远端
+// 文件读写：先 resolve 得到 FsTarget，再执行读写
+const file = await ctx.fs.resolve(targetPath)
 const text = await ctx.fs.readText(file)
 await ctx.fs.writeText(file, next)
 
-// before
-import { execFile } from 'node:child_process'
-
-// after —— ctx.subprocess 是 DSH SubprocessRuntime：spawn 同步返回句柄，done 给结果
+// 进程执行：spawn 同步返回句柄，等待 done 获取结果
 const handle = ctx.subprocess.spawn({ argv: ['bash', '-lc', cmd], cwd })
 const outcome = await handle.done
 ```
 
-## 2. 工作区身份：使用 `ctx.workspaceRuntime`，不要自建映射
+## 2. 工作区身份与 Runtime SDK：`ctx.workspaceRuntime`
 
-**把** 插件自己的「路径 → 远端 / 模式」映射与自建 workspace 句柄 **改为** 公共 `WorkspaceRuntimeService`：
+需要感知工作区身份、将现有 `fs/promises` / `child_process` 代码低成本迁移、暂存远端文件供本地工具消费、或转发远端服务端口时，使用公开服务 `ctx.workspaceRuntime`（`@tiphareth/dsh-hardssh/runtime`）：
 
-| 现在 | 改为 | 位置 |
-|---|---|---|
-| 自己维护 path→远端映射 | `ctx.workspaceRuntime.matchAnchor(path)` / `resolveTarget({ cwd })` | 公共 service |
-| 需要「这个 cwd 属于哪个工作区」的执行目标 | `await ctx.workspaceRuntime.resolveTarget({ cwd })` → `WorkspaceTarget` | `@tiphareth/dsh-hardssh/runtime` |
-| 自己的 workspace 句柄类型 | `WorkspaceEntry` / `WorkspaceTarget` / `WorkspaceRuntimeService` | 同上 |
-| 自己实现的文件/进程能力契约 | `target.fs` / `target.subprocess` | 同上 |
+| 场景 | 推荐接口 |
+|---|---|
+| 判断 `cwd` 是否属于某个远端工作区 | `ctx.workspaceRuntime.matchAnchor(cwd)`（同步最长锚点匹配） |
+| 解析工作区执行目标 | `await ctx.workspaceRuntime.resolveTarget({ cwd })` 或 `{ workspaceId }` → `WorkspaceTarget` |
+| 兼容 `node:fs/promises` 风格调用 | `target.fsPromises()`（10 个常用方法与标准 `errno` 映射） |
+| 兼容 `node:child_process` 风格调用 | `target.childProcess()`（`spawn` / `execFile`） |
+| 本地工具需读取/回写远端二进制或大文件 | `target.transfer.stageToLocalTemp()`（基于 `StagingManager`，支持哈希暂存与版本校验回写） |
+| 访问远端监听的本地服务端口 | `target.network.forwardPort()`（基于引用计数的 `PortForwardManager`） |
+| 暴露远端 HTTP MCP 服务给本机 | `exposeRemoteHttpMcp()`（`@tiphareth/dsh-hardssh/runtime`） |
+| 桥接远端 stdio MCP 服务 | `@tiphareth/dsh-hardssh/mcp-bridge` 或 CLI `dsh-hardssh-mcp-bridge` |
 
 ```ts
 export const inject = ['workspaceRuntime']
 
-const entry = ctx.workspaceRuntime.matchAnchor(cwd)   // 同步最长锚点匹配；未命中 = 本地/未绑定
+const entry = ctx.workspaceRuntime.matchAnchor(cwd)
 if (entry !== undefined) {
-  const target = await ctx.workspaceRuntime.resolveTarget({ cwd })
-  const remoteRoot = target.root                      // 远端根
-  const fs = target.fs                                // DSH FileSystem
-  const subprocess = target.subprocess                // DSH SubprocessRuntime
+  const target = await ctx.workspaceRuntime.resolveTarget({ workspaceId: entry.id })
+  const remoteRoot = target.root
+  const fsp = target.fsPromises()
+  const cp = target.childProcess()
   const alias = typeof entry.config.alias === 'string' ? entry.config.alias : undefined
 }
 ```
 
-要点：
+关键约束：
 
-- `matchAnchor(path)` 是**同步**最长锚点匹配；需要连接、文件系统、进程或状态时用 `resolveTarget()`。已知 `workspaceId` 时可直接传 `{ workspaceId }`，避免重复按路径解析。
-- `WorkspaceEntry` 的公共字段是 `id`、`backendKind`、`title`、`anchorPath`、`remoteRoot`、`config`、`createdAt`、`updatedAt`。不再有公开的 `WorkspaceRecord.provider` / `WorkspaceConnection.get()`。
-- `WorkspaceTarget` 提供 `kind`（`local` / `remote`）、`backendKind`、`workspaceId`、`platform`、`root`、`anchorPath`、`fs`、`subprocess`、`toTargetPath()` / `toAnchorPath()`、`fsPromises()`、`childProcess()`、`transfer`、`network`、`getState()` / `onStateChange()`；不暴露 `SshEngine`、Vault 或凭据。
-- 未命中即本地；锚点目录下未注册的路径必须 fail closed。`target.kind === 'local'` 也可能是本地 fallback，不要把它当成远端。
-- `workspaceRuntime` 应在宿主启动完成后调用：当前实现尚未在 `resolveTarget()` 内等待 workspace runtime 初始化完成，插件应等宿主就绪或账本加载完成后再解析。
-- backend 身份看 `entry.backendKind` / `target.backendKind`，不要用 alias 当身份。SSH alias 在 `entry.config.alias`，远端根在 `entry.remoteRoot` / `target.root`。
-- namespace 编码由接缝层处理：新键是 `wfs://<id>/...`，同时兼容读取旧的 `ssh:<id>:...`；workspace id 必须非空、非 `.`/`..`、不含 `/` 与 NUL。
+- `matchAnchor(path)` 为同步最长锚点匹配，未命中表示本地或未绑定；需要连接、文件、进程或状态订阅时再调用 `resolveTarget()`。已知 `workspaceId` 时直接传入 `{ workspaceId }`。
+- `WorkspaceEntry` 公开字段为 `id`、`backendKind`、`title`、`anchorPath`、`remoteRoot`、`config`、`createdAt`、`updatedAt`。
+- `WorkspaceTarget` 暴露 `kind`（`local` / `remote`）、`backendKind`、`workspaceId`、`platform`、`root`、`anchorPath`、`fs`、`subprocess`、`toTargetPath()`、`toAnchorPath()`、`fsPromises()`、`childProcess()`、`transfer`、`network`、`getState()`、`onStateChange()`；不暴露 `SshEngine`、Vault 或明文凭据。
+- `target.kind === 'local'` 表示本地目标，不可按远端假设处理；锚点目录下未注册的路径会 fail closed。
+- `resolveTarget()` 应在宿主启动并加载完账本后调用。
+- 判断后端类型使用 `entry.backendKind` / `target.backendKind`，不要依赖 `alias`；SSH 别名位于 `entry.config.alias`，远端根目录位于 `entry.remoteRoot` / `target.root`。
+- 命名空间编码由接缝层统一处理：新格式为 `wfs://<id>/...`，同时兼容读取旧格式 `ssh:<id>:...`；`workspaceId` 必须非空、非 `.`/`..`、且不含 `/` 与 NUL。
 
-## 3. 自定义后端（只有要接新后端时才做）
+## 3. 注册自定义后端（可选）
 
-旧的 `WorkspaceProvider` / `WorkspaceProviderRegistry` / `registerProvider` 已删除。需要新后端时实现 `RuntimeBackend` 并注册到公共 service：
+仅在需要接入非 SSH 远端后端时实现 `RuntimeBackend` 并注册到 `ctx.workspaceRuntime`：
 
 ```ts
 import type { RuntimeBackend } from '@tiphareth/dsh-hardssh/runtime'
 
 const backend: RuntimeBackend = {
   kind: 'docker',
-  async validateConfig(config) { /* 校验配置，不访问网络 */ },
-  async open(entry, signal) { return target /* 实现完整 WorkspaceTarget */ },
-  async close(workspaceId) { /* 释放该工作区资源 */ },
+  async validateConfig(config) { /* 校验配置，不发起网络请求 */ },
+  async open(entry, signal) { return target /* 返回完整 WorkspaceTarget */ },
+  async close(workspaceId) { /* 释放单工作区资源 */ },
   async dispose() { /* 释放全部资源 */ },
 }
 
 const dispose = ctx.workspaceRuntime.registerBackend(backend)
 ```
 
-- `registerBackend` 只让账本中 `backendKind === backend.kind` 的 `WorkspaceEntry` 走该 backend；当前公共 API 不提供任意后端账本记录的创建入口，记录仍需由宿主/迁移写入。
-- 当前 SSH 后端由内部 `WorkspaceWorldPool` 提供（共享 `SshFileSystem` / `SshSubprocessRuntime` 缓存），**不是**通过 `registerBackend` 注册的。
-- `RuntimeBackend.open()` 必须返回完整 `WorkspaceTarget`；不要在 target 上暴露 engine、vault 或明文凭据。
+- `registerBackend` 使账本中 `backendKind === backend.kind` 的记录路由至该后端；当前公开 API 不提供任意后端账本记录的创建入口。
+- 内置 SSH 后端由内部 `WorkspaceWorldPool` 管理，不经由 `registerBackend` 注册。
+- `RuntimeBackend.open()` 必须返回完整 `WorkspaceTarget`，且不得暴露底层引擎或凭据。
 
-## 4. 客户端（浏览器侧）：按 session 取远端身份
+## 4. 客户端（浏览器侧）：按会话推导远端目标
 
-**把** 自建的「当前是否远端 / 当前连哪台」状态 **改为** 从公开的 session 列表 + 工作区快照推导：
+客户端状态应从公开会话列表与工作区快照推导，不要自建全局 local/remote 开关或服务器下拉框：
 
-| 现在 | 改为 |
+| 现有用法 | 替换为 |
 |---|---|
-| 全局的 local/remote 开关 | `ctx.sessions.list.getSnapshot()`：当前 session 取 `byId[id].retainedBy.mainView > 0`（兼容旧 `current`），cwd 取 `byId[id].cwd` |
-| 自建的 alias / 远端选择器 | 最长匹配的 workspace anchor → `workspace.alias` / `workspace.remoteRoot` |
-| 各自轮询工作区列表 | 共享 `WorkspaceManager` 快照（工作区列表）与 `connection-status-store.ts`（连接状态，3s 轮询） |
+| 全局 local/remote 状态 | `ctx.sessions.list.getSnapshot()`：当前会话取 `byId[id].retainedBy.mainView > 0`（兼容旧 `current`），工作目录取 `byId[id].cwd` |
+| 自建远端选择器 | 最长匹配 workspace anchor → `workspace.alias` / `workspace.remoteRoot` |
+| 独立轮询连接或工作区列表 | 复用 `WorkspaceManager` 快照与 `connection-status-store.ts`（统一 3s 轮询） |
 
-参考实现（照抄以下文件即可）：
+参考模块：
 
-- `src/client/session-connect-gate.ts` — `SessionGateList` 适配层 + `makeAnchorWorkspaceResolver()`（最长锚点匹配、Windows 大小写折叠）+ 打开会话时探测服务器。
-- `src/client/ssh/session-target.ts` — `createSessionSshTargetSource()`：`Session → 固定远端目标` 的可订阅数据源（`useSyncExternalStore` 友好，快照引用稳定）。
-- `src/client/session-list-current.ts` — 当前 session 判定（`retainedBy.mainView`，兼容旧 `current`）。
-- `src/client/connection-status-store.ts` — 共享连接状态轮询与 `useSyncExternalStore` 订阅。
+- `src/client/session-connect-gate.ts` — `SessionGateList` 适配层与 `makeAnchorWorkspaceResolver()`（最长锚点匹配、Windows 大小写折叠）。
+- `src/client/ssh/session-target.ts` — `createSessionSshTargetSource()`（`Session → 远端目标`，兼容 `useSyncExternalStore`）。
+- `src/client/session-list-current.ts` — 当前会话判定（`retainedBy.mainView`，兼容旧 `current`）。
+- `src/client/connection-status-store.ts` — 共享连接状态订阅。
 
 约定：
 
-- 面板 / Tab 的目标**跟随 session**，不要在面板里放服务器下拉框（切换服务器 = 切换 session）。
-- session 未绑定工作区时，渲染明确的不可用状态（例如模糊蒙版），不要静默失败或回退到本机操作。
+- 面板与标签页的目标随当前会话自动切换。
+- 会话未绑定远端工作区时，明确展示不可用状态，不要静默回退到本机操作。
 
-## 5. 自检清单
+## 5. 验收清单
 
-1. `rg "node:fs|node:child_process" src` 无生产命中（测试除外）。
-2. 不再存在自建的 path→远端映射或 local/remote 全局状态。
-3. 所有工作区查询都经 `ctx.workspaceRuntime`；backend 身份判断用 `entry.backendKind` / `target.backendKind`。
-4. 在 SSH 工作区 session 中执行插件核心功能 → 落在远端（用 `remote_*` 工具或远端 `pwd` 复核）。
-5. 在本地 session 中执行同一功能 → 行为与改造前一致。
-6. 单元测试里用假 `WorkspaceRuntimeService`（实现 `matchAnchor()` / `resolveTarget()`）注入即可，无需真实 SSH。
+1. `rg "node:fs|node:child_process" src` 在生产代码中无直接依赖（测试文件除外）。
+2. 移除自建的 path→远端映射与全局 local/remote 状态。
+3. 所有工作区查询均经由 `ctx.workspaceRuntime`，后端类型判断使用 `backendKind`。
+4. 在 SSH 工作区会话中验证核心功能落在远端；在本地会话中验证原有行为不变。
+5. 单元测试通过注入模拟的 `WorkspaceRuntimeService`（实现 `matchAnchor()` / `resolveTarget()`）完成，无需依赖真实 SSH 服务。
 
-## 6. 不要做
+## 6. 禁止事项
 
-- 不要在插件里直接建 SSH 连接 —— 连接、凭据、TOFU 都由底座的引擎统一管理。
-- 不要缓存 `WorkspaceRecord` / `WorkspaceEntry` 当作长期身份 —— 用 `id` + `resolveTarget()` / `matchAnchor()` 重新解析。
-- 不要用本机 `realpath` 解析远端路径 —— 交给 `target.fs.resolve()` / `processPath()`。
-- 不要假设锚点目录存在或可写 —— 它只是 session cwd 的占位锚点。
-- 不要使用已删除的 `ctx.workspaceCore`、`@tiphareth/dsh-hardssh/workspace`、`WorkspaceProvider` 或 `./base`。
+- 不要在插件内自行建立 SSH 连接；连接池、凭据与主机密钥校验由底座统一管理。
+- 不要长期缓存 `WorkspaceEntry` 对象作为身份句柄；保存 `workspaceId` 并在需要时通过 `resolveTarget()` / `matchAnchor()` 解析。
+- 不要对远端路径调用本机 `realpath`；路径解析交由 `target.fs.resolve()` / `processPath()`。
+- 不要假设本机锚点目录真实存在或可写；它仅用作会话 `cwd` 的定位锚点。
+- 不要引用已移除的 `ctx.workspaceCore`、`@tiphareth/dsh-hardssh/workspace`、`WorkspaceProvider` 或 `./base`。

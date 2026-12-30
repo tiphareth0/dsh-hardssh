@@ -76,7 +76,7 @@ describe('runtime compatibility contract', () => {
   })
 
   it('targets the verified DSH 0.4 line only', () => {
-    // 0.3.0-alpha moved to DSH 0.4.0-rc.2 (Cordis 4.3, SettingsForms, the six
+    // 0.3.0 moved to DSH 0.4.0-rc.2 (Cordis 4.3, SettingsForms, the six
     // new FileSystem methods); the 0.1.x/0.2.x lines are no longer claimed.
     expect(TESTED_DSH_RANGE.startsWith('>=0.4.0-rc.2')).toBe(true)
     for (const [name, range] of Object.entries(packageJson.peerDependencies)) {

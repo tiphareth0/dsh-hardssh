@@ -9,7 +9,7 @@ import type { Context } from '@deepseek-ai/cordis'
  * have nowhere to mount. `0.1.5-alpha.*` therefore remains unsupported
  * (recorded as verified-incompatible, see compat/README.md).
  *
- * Since 0.3.0-alpha the plugin targets the DSH 0.4 line only: `0.4.0-rc.2` is
+ * Since 0.3.0 the plugin targets the DSH 0.4 line only: `0.4.0-rc.2` is
  * the verified runtime (Cordis 4.3 `Context.root` symbol, the 6 new FileSystem
  * methods, `SettingsForms`, explicit route auth, and the two new directoryFlow
  * slots). Older 0.1.x/0.2.x lines are no longer covered.

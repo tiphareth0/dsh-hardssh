@@ -1,7 +1,7 @@
 {
   "name": "@tiphareth/dsh-hardssh",
   "description": "Universal remote execution foundation for DeepSeek Harness: SSH workspaces route fs/subprocess transparently, expose a public workspace runtime SDK and MCP bridge, and integrate optional official exec-host support",
-  "version": "0.3.0-alpha",
+  "version": "0.3.0",
   "type": "module",
   "repository": {
     "type": "git",

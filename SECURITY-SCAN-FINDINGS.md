@@ -4,7 +4,7 @@ Companion to [SECURITY.md](./SECURITY.md). Written for the reviewer of an automa
 every finding class this repository triggers is listed with the **exact code it points at**,
 who can reach that code, and what (if anything) was changed.
 
-Line numbers are approximate as of plugin `0.3.0-alpha`; the referenced files are authoritative.
+Line numbers are approximate as of plugin `0.3.0`; the referenced files are authoritative.
 
 ## 0. How the scan reads this plugin
 
@@ -37,14 +37,15 @@ git grep -nE "API_BASE\s*=|api/dsh" -- packages/dsh-hardssh/src | head
 git grep -n "node:child_process" -- packages/dsh-hardssh/src
 #    → packages/dsh-hardssh/src/sdk/child-process-adapter.ts (JSDoc comments only)
 
-# 4. the only absolute URLs in src are a vendored-CSS license header, one upstream-attribution
-#    comment, and the loopback URL built from the request's own Host header — no endpoint
+# 4. the only URL strings in src are a vendored-CSS license header, one upstream-attribution
+#    comment, `http://localhost` parser bases for relative `req.url`, loopback tunnel URL
+#    formatting (`src/sdk/port-forward.ts`), and the request's own loopback `Host` header — no external endpoint
 git grep -nE "https?://" -- packages/dsh-hardssh/src
 ```
 
 ## A. "Shell command execution (exec / execSync)"
 
-Four sites carry the method name `exec`. None are local shell execution.
+Five non-RegExp sites define or bind a method named `exec`. None are local shell execution (other `*.exec(...)` matches in `src/` are `RegExp.prototype.exec` parsers or callers of A2).
 
 | # | Location | What it actually is |
 |---|---|---|
@@ -52,6 +53,7 @@ Four sites carry the method name `exec`. None are local shell execution.
 | A2 | `src/ssh/engine.ts` | **Remote execution over the pooled SSH connection** (ssh2 channel): run one command on a host the user configured. Wrapped in a server-side budget (`wrapCommandWithServerBudget`) so a client timeout cannot leave an orphan process on the server. |
 | A3 | `src/ssh/engine.ts` | The **binding** that feeds A2 into the capability probe: `exec: (alias, command, options) => this.exec(...)`. Not a second implementation. |
 | A4 | `src/client/ssh/api.ts` | **Browser-side wrapper**: `fetch(SSH_API.exec, { method: 'POST', … })` → posts to this plugin's own `/api/dsh-ssh/exec`. Runs nothing locally; the server route is loopback + same-origin gated. |
+| A5 | `src/exec-host-bridge/transport.ts` | **Interface declaration** — `SshEngineLike.exec(...)` structural typing for the optional exec-host transport, backed by A2. |
 
 Who can reach each of these:
 
@@ -74,9 +76,10 @@ only mentions the module name in JSDoc comments). Every process spawn in `src/` 
 | `src/remote/search-bridge.ts` | the same remote channel, for search helper spawns |
 
 Tests that spawn processes do so to build their own fixtures — a throwaway local `sshd`
-(`tests/ssh/helpers/sshd.ts`, `tests/ssh/helpers/ssh-server.ts`) and `git` for
-rollback tests (`tests/runtime/workspace-rollback.test.ts`). None of it ships in the package
-(`files` excludes `tests/`).
+(`tests/ssh/helpers/sshd.ts`, `tests/ssh/helpers/ssh-server.ts`), `git` for rollback tests
+(`tests/runtime/workspace-rollback.test.ts`), and `node` for CLI / exec-host integration tests.
+None of it ships in the package (`files` excludes `tests/`). `scripts/mcp-bridge.mjs` is a
+stdio-to-loopback-WebSocket CLI shim and does not import `node:child_process`.
 
 ## C. "Reference to .ssh credentials"
 
@@ -115,6 +118,7 @@ Every IP literal in `src/` is loopback:
 | `src/host-http.ts:24,33` | the **loopback guard itself** — the allow-list of peer addresses and `Host` names that may reach the plugin's REST routes |
 | `src/client/ssh/locales.ts` (tunnel hints) | UI text describing the local end of a port-forward tunnel |
 | `src/ssh/connection/dial.ts` | ssh2 `forwardOut('127.0.0.1', 0, nextHost, nextPort)` — the standard way to open a ProxyJump hop from the client side |
+| `src/mcp-bridge/server.ts`, `src/sdk/port-forward.ts` | binds and formats local `127.0.0.1` loopback listeners for the MCP bridge and SSH port forwards |
 
 The flagged test hits (`tests/host-http.test.ts:69/91/95`) are **assertions of that guard**:
 they pin that a non-loopback peer, an `Origin` on a different port, and a cross-site fetch are
