@@ -7,8 +7,8 @@ import { randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { copyFile, mkdir, readFile, rename as renameFile, rm, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import { isPathUnderAnchor, normalizeAnchorPath } from './anchor-path.ts'
-import type { WorkspaceCreateInput, WorkspaceRecord, WorkspaceUpdate } from './model.ts'
+import { isPathUnderAnchor, normalizeAnchorPath } from '../shared/path-utils.ts'
+import type { WorkspaceCreateInput, WorkspaceRecord, WorkspaceUpdate } from './workspace-model.ts'
 
 /** One committed ledger snapshot. */
 export interface LedgerSnapshot {

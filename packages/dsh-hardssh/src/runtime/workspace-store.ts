@@ -8,8 +8,8 @@
  */
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { WorkspaceLedger, type LedgerChange } from '../base/ledger.ts'
-import type { WorkspaceCreateInput, WorkspaceRecord } from '../base/model.ts'
+import { WorkspaceLedger, type LedgerChange } from './workspace-ledger.ts'
+import type { WorkspaceCreateInput, WorkspaceRecord } from './workspace-model.ts'
 import { isPathUnderAnchor, normalizeAnchorPath } from '../shared/path-utils.ts'
 import type { WorkspaceEntry } from './types.ts'
 

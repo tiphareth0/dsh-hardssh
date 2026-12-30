@@ -1,13 +1,12 @@
-/** Focused Phase 3 conversion and read-only shadow comparison tests. */
+/** Focused Phase 3 legacy-to-generic conversion tests. */
 
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import type { WorkspaceRecord } from '../../src/base/model.ts'
+import type { WorkspaceRecord } from '../../src/runtime/workspace-model.ts'
 import type { SshWorkspaceRecord } from '../../src/protocol.ts'
 import {
-  compareWorkspaceShadow,
   legacySshRecordToWorkspaceRecord,
   migrateLegacySshLedger,
 } from '../../src/runtime/workspace-migration.ts'
@@ -85,29 +84,4 @@ describe('workspace migration foundations', () => {
     await expect(migrateLegacySshLedger({ mode: 'generic', legacyPath, genericPath: join(dir, 'generic.json') })).rejects.toThrow()
   })
 
-  it('compares records, routes, namespaces, and capability declarations without capability objects', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'workspace-shadow-'))
-    mkdirSync(join(dir, 'anchor'), { recursive: true })
-    const legacy = [legacyRecord('ssh-1', join(dir, 'anchor'))]
-    const generic = [legacySshRecordToWorkspaceRecord(legacy[0]!)]
-    const matching = compareWorkspaceShadow({
-      legacy,
-      generic,
-      anchorProbes: [join(dir, 'anchor', 'src')],
-      namespaceProbes: ['wfs://ssh-1/src', 'wfs://stale/src', 'wfs://%ZZ/src'],
-      capabilities: [{ providerId: 'ssh', manifestCapabilities: ['workspace.fs'], availableCapabilities: ['workspace.fs'] }],
-    })
-    expect(matching).toEqual({ matches: true, differences: [] })
-
-    const differing = compareWorkspaceShadow({
-      legacy,
-      generic: [{ ...generic[0]!, title: 'changed' }],
-      capabilities: [{ providerId: 'ssh', manifestCapabilities: ['workspace.fs'], availableCapabilities: [] }],
-    })
-    expect(differing.matches).toBe(false)
-    expect(differing.differences).toEqual(expect.arrayContaining([
-      expect.stringContaining('title'),
-      expect.stringContaining('capability'),
-    ]))
-  })
 })

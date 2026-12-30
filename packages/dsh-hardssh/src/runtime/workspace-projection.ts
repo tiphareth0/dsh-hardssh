@@ -11,14 +11,14 @@ import { realpathSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { posix } from 'node:path'
-import { defaultTitle, normalizeRemoteRoot as normalizeSshRemoteRoot } from './ledger.ts'
-import { isPathUnderAnchor as baseIsPathUnderAnchor, normalizeAnchorPath as baseNormalizeAnchorPath, WORKSPACE_LEDGER_SCHEMA_VERSION } from './base/ledger.ts'
-import type { WorkspaceRecord } from './base/model.ts'
-import type { WorkspaceCore } from './runtime/workspace-core.ts'
+import { defaultTitle, normalizeRemoteRoot as normalizeSshRemoteRoot } from '../ledger.ts'
+import { isPathUnderAnchor as baseIsPathUnderAnchor, normalizeAnchorPath as baseNormalizeAnchorPath, WORKSPACE_LEDGER_SCHEMA_VERSION } from './workspace-ledger.ts'
+import type { WorkspaceRecord } from './workspace-model.ts'
+import type { WorkspaceCore } from './workspace-core.ts'
 import type {
   SshWorkspaceRecord,
   WorkspaceEntry,
-} from './protocol.ts'
+} from '../protocol.ts'
 
 export type BackendErrorCode =
   | 'binary'

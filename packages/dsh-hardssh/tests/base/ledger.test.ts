@@ -7,8 +7,8 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { isPathUnderAnchor, normalizeAnchorPath, WorkspaceLedger } from '../../src/base/ledger.ts'
-import type { WorkspaceRecord } from '../../src/base/model.ts'
+import { isPathUnderAnchor, normalizeAnchorPath, WorkspaceLedger } from '../../src/runtime/workspace-ledger.ts'
+import type { WorkspaceRecord } from '../../src/runtime/workspace-model.ts'
 
 let dir: string
 let ledger: WorkspaceLedger

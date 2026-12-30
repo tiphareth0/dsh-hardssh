@@ -5,11 +5,11 @@
  * facades (`switch-fs.ts` / `switch-subprocess.ts` in the runtime layer)
  * consume this router and never branch on provider identity.
  *
- * @module @tiphareth/dsh-hardssh/base/router
+ * @module @tiphareth/dsh-hardssh/runtime/workspace-router-types
  */
 
-import type { WorkspaceConnection } from './model.ts'
-import type { WorkspaceNamespaceCodec, WorkspaceRoute } from './namespace.ts'
+import type { WorkspaceConnection } from './workspace-model.ts'
+import type { WorkspaceNamespaceCodec, WorkspaceRoute } from './workspace-namespace.ts'
 
 /** One resolved routing decision: the owning workspace connection + raw key. */
 export interface WorkspaceResolution {

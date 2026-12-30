@@ -11,7 +11,7 @@ import { WorkspaceFiles } from '@deepseek-ai/dsh-api-workspace-files'
 import type { FileSystem } from '@deepseek-ai/dsh-fs'
 import { LocalFileSystem } from '@deepseek-ai/dsh-fs-local'
 import { afterEach, describe, expect, it } from 'vitest'
-import { isPathUnderAnchor } from '../src/base/ledger.ts'
+import { isPathUnderAnchor } from '../src/runtime/workspace-ledger.ts'
 import { SwitchFileSystem, type WorkspaceWorld } from '../src/switch/switch-fs.ts'
 
 const created: string[] = []

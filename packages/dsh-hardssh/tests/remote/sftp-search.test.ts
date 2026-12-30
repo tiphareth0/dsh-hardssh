@@ -102,19 +102,6 @@ function tree(): FakeRemote {
 }
 
 describe('SftpSearchService traversal', () => {
-  it('finds names by substring and skips .git / node_modules', async () => {
-    const remote = tree()
-    const result = await service(remote).searchNames('host', '/srv/app', 'main', { ...LIMITS, maxHits: 200 })
-    expect(result.hits.map(hit => hit.path)).toEqual(['/srv/app/src/main.ts'])
-    expect(result.truncated).toBe(false)
-    expect(remote.lsCalls).not.toContain('/srv/app/.git')
-    expect(remote.lsCalls).not.toContain('/srv/app/node_modules')
-
-    // A name that only exists inside a skipped directory is not a hit.
-    const hidden = await service(remote).searchNames('host', '/srv/app', 'needle', { ...LIMITS, maxHits: 200 })
-    expect(hidden.hits).toEqual([])
-  })
-
   it('matches globs locally with the shared dialect', async () => {
     const remote = tree()
     const result = await service(remote).glob('host', '/srv/app', '**/*.ts', { ...LIMITS, maxHits: 200 })

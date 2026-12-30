@@ -5,7 +5,7 @@
  * behind the switching facade.
  */
 import { describe, expect, it } from 'vitest'
-import { BackendError, isInside, normalizeRel, relToAbs } from '../src/backend.ts'
+import { BackendError, isInside, normalizeRel, relToAbs } from '../src/runtime/workspace-projection.ts'
 
 describe('path utils', () => {
   it('normalizes rel paths and rejects ".."', () => {

@@ -91,15 +91,12 @@ describe('search ladder — SFTP fallback', () => {
     return fake
   }
 
-  it('globs and name-searches over SFTP without running any command', async () => {
+  it('globs over SFTP without running any command', async () => {
     const fake = seeded()
     const search = service(fake)
     const glob = await search.glob(target, '**/*.ts')
     expect(glob.hits).toEqual(['/srv/app/src/main.ts', '/srv/app/src/other.ts'])
     expect(glob.backend).toBe('sftp')
-    const names = await search.searchNames(target, 'main')
-    expect(names.hits).toEqual([{ path: '/srv/app/src/main.ts', isDir: false }])
-    expect(names.backend).toBe('sftp')
     expect(fake.commands).toEqual([])
   })
 

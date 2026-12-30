@@ -1,6 +1,6 @@
 {
   "name": "@tiphareth/dsh-hardssh",
-  "description": "Generic workspace base for the dsh harness (local + remote workspace providers with per-workspace routing), with SSH as one concrete provider: bind a server directory as an SSH workspace so the session's file I/O and commands run on that host, manage hosts and workspaces in the GUI, and operate remote servers through the ssh_* / remote_* agent tools",
+  "description": "Universal remote execution foundation for DeepSeek Harness: SSH workspaces route fs/subprocess transparently, expose a public workspace runtime SDK and MCP bridge, and integrate optional official exec-host support",
   "version": "0.3.0-alpha",
   "type": "module",
   "repository": {
@@ -46,10 +46,6 @@
     "./workspace": {
       "types": "./lib/types/workspace.d.ts",
       "default": "./lib/workspace.js"
-    },
-    "./base": {
-      "types": "./lib/types/base/index.d.ts",
-      "default": "./lib/base/index.js"
     },
     "./runtime": {
       "types": "./lib/types/sdk/index.d.ts",
@@ -179,7 +175,6 @@
   },
   "files": [
     "lib/**/*.js",
-    "lib/base/*.js",
     "lib/types/**/*.d.ts",
     "src",
     "scripts/export-legacy-workspaces.mjs",

@@ -25,8 +25,8 @@ export type {
   WorkspaceProviderRef,
   WorkspaceRecord,
   WorkspaceUpdate,
-} from './base/model.ts'
-export { WORKSPACE_PROVIDER_API_VERSION } from './base/model.ts'
+} from './runtime/workspace-model.ts'
+export { WORKSPACE_PROVIDER_API_VERSION } from './runtime/workspace-model.ts'
 
 // The capability resource contracts a provider may serve (path-style fs,
 // search, and DSH FileSystem/SubprocessRuntime live on the runtime map above).
@@ -38,7 +38,7 @@ export type {
   WorkspaceSearchHit,
   WorkspaceSearchService,
   WorkspaceStat,
-} from './base/capability.ts'
+} from './runtime/workspace-capabilities.ts'
 
 // The high-level consumer surface (ready/openById/openByAnchor/CRUD/
 // registerProvider/subscribe/closeAll). The concrete workspace-core
@@ -49,4 +49,4 @@ export type {
 } from './runtime/workspace-core.ts'
 
 // The registry surface used to register third-party providers.
-export type { WorkspaceRegistry } from './base/registry.ts'
+export type { WorkspaceRegistry } from './runtime/workspace-registry.ts'

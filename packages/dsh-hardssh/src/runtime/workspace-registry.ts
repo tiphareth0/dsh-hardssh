@@ -1,6 +1,6 @@
 /** Provider-neutral registry with observable, ownership-safe registration lifecycle. */
 
-import type { WorkspaceProvider, WorkspaceProviderManifest } from './model.ts'
+import type { WorkspaceProvider, WorkspaceProviderManifest } from './workspace-model.ts'
 
 /** Provider registration lifecycle event consumed by routers. */
 export type ProviderChange =
@@ -104,8 +104,8 @@ export class WorkspaceProviderRegistry {
 
 /** Plugin-facing workspace registry surface. */
 export interface WorkspaceRegistry {
-  listWorkspaces(): Promise<import('./model.ts').WorkspaceRecord[]>
-  subscribe(listener: (workspace: import('./model.ts').WorkspaceRecord) => void): () => void
+  listWorkspaces(): Promise<import('./workspace-model.ts').WorkspaceRecord[]>
+  subscribe(listener: (workspace: import('./workspace-model.ts').WorkspaceRecord) => void): () => void
   register(provider: WorkspaceProvider): () => void
   /**
    * Ownership-unsafe id-based removal; plugin teardown must release the

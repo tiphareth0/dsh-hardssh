@@ -30,7 +30,7 @@ export interface SshRoutesDeps {
   /** Credential vault (optional; enables /api/dsh-ssh/vault endpoints). */
   vault?: import('../vault.ts').Vault
   /** SSH-bound workspace record source (host-delete reference check). */
-  ledger?: import('../../backend.ts').WorkspaceStoreView
+  ledger?: import('../../runtime/workspace-projection.ts').WorkspaceStoreView
   /** Temp dir for upload/download staging (tests inject a sandbox). */
   stagingDir?: string
   /** Hard cap on ACTUAL upload bytes accepted (chunked requests included). */

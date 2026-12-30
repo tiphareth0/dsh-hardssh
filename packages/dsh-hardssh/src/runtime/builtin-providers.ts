@@ -6,13 +6,12 @@
  * @module @tiphareth/dsh-hardssh/providers
  */
 
-import type { WorkspaceProvider } from '../base/model.ts'
-import type { WorkspaceProviderRegistry } from '../base/registry.ts'
+import type { WorkspaceProvider } from './workspace-model.ts'
+import type { WorkspaceProviderRegistry } from './workspace-registry.ts'
 import type { SshEngine } from '../ssh/engine.ts'
 import type { HostStoreView } from '../core.ts'
 import type { Context } from '@deepseek-ai/cordis'
-import { createSshWorkspaceProvider } from './ssh/provider.ts'
-import { createLocalWorkspaceProvider } from './local/provider.ts'
+import { createSshWorkspaceProvider } from './ssh-workspace-provider.ts'
 
 /** Register both built-in providers. Returns per-provider disposers. The
  *  Cordis context is mandatory: both providers serve only the real DSH
@@ -23,16 +22,10 @@ export function registerBuiltinProviders(
   context: Context,
 ): Array<() => void> {
   const disposers: Array<() => void> = []
-  // Local first: always available, no external state.
-  disposers.push(registry.register(createLocalWorkspaceProvider(context)))
-  // SSH requires the engine; when absent (headless / partial load) it is
-  // simply not registered — the base keeps working for local workspaces.
+  // SSH requires the engine; local execution is handled directly by the
+  // public workspace runtime, never persisted as a remote ledger record.
   if (deps.engine !== undefined) {
     disposers.push(registry.register(createSshWorkspaceProvider(deps.engine, context)))
   }
   return disposers
 }
-
-/** The canonical provider ids. */
-export const BUILTIN_PROVIDER_IDS = ['local', 'ssh'] as const
-export type BuiltinProviderId = (typeof BUILTIN_PROVIDER_IDS)[number]

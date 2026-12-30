@@ -3,9 +3,8 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { readFile, mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { assertValidRecords, isPathUnderAnchor, normalizeAnchorPath, WorkspaceLedger } from '../base/ledger.ts'
-import { defaultNamespaceCodec, type WorkspaceNamespaceCodec } from '../base/namespace.ts'
-import type { WorkspaceRecord } from '../base/model.ts'
+import { assertValidRecords, isPathUnderAnchor, normalizeAnchorPath, WorkspaceLedger } from './workspace-ledger.ts'
+import type { WorkspaceRecord } from './workspace-model.ts'
 import type { SshWorkspaceRecord } from '../protocol.ts'
 
 /**
@@ -34,26 +33,6 @@ export interface WorkspaceMigrationReport {
   recordCount: number
   ids: string[]
   backupPath?: string
-  differences: string[]
-}
-
-export interface ShadowCapabilityObservation {
-  providerId: string
-  manifestCapabilities: readonly string[]
-  availableCapabilities: readonly string[]
-}
-
-export interface WorkspaceShadowComparisonInput {
-  legacy: readonly SshWorkspaceRecord[]
-  generic: readonly WorkspaceRecord[]
-  anchorProbes?: readonly string[]
-  namespaceProbes?: readonly string[]
-  codec?: WorkspaceNamespaceCodec
-  capabilities?: readonly ShadowCapabilityObservation[]
-}
-
-export interface WorkspaceShadowComparisonReport {
-  matches: boolean
   differences: string[]
 }
 
@@ -135,34 +114,6 @@ export async function migrateLegacySshLedger(options: WorkspaceMigrationOptions)
   return structuredClone(report)
 }
 
-/** LedgerWorkspaceRouter.fromAnchor() cannot compare detached legacy/generic decisions, and capability get() must not run in shadow. */
-export function compareWorkspaceShadow(input: WorkspaceShadowComparisonInput): WorkspaceShadowComparisonReport {
-  const differences = verifyLegacyProjection(input.legacy, input.generic)
-  const mapped = input.legacy.map(legacySshRecordToWorkspaceRecord)
-  for (const path of input.anchorProbes ?? []) {
-    const legacyId = resolveDetachedAnchor(input.legacy.map(record => ({ id: record.id, path: record.anchorPath })), path)
-    const genericId = resolveDetachedAnchor(input.generic.flatMap(record => record.anchor === undefined ? [] : [{ id: record.id, path: record.anchor.path }]), path)
-    if (legacyId !== genericId) differences.push(`anchor '${path}' resolved legacy=${legacyId ?? 'none'} generic=${genericId ?? 'none'}`)
-  }
-  const codec = input.codec ?? defaultNamespaceCodec
-  const genericIds = new Set(input.generic.map(record => record.id))
-  const legacyIds = new Set(mapped.map(record => record.id))
-  for (const key of input.namespaceProbes ?? []) {
-    const route = codec.decode(key)
-    const legacyId = route !== undefined && legacyIds.has(route.workspaceId) ? route.workspaceId : undefined
-    const genericId = route !== undefined && genericIds.has(route.workspaceId) ? route.workspaceId : undefined
-    if (legacyId !== genericId) differences.push(`namespace '${key}' resolved legacy=${legacyId ?? 'none'} generic=${genericId ?? 'none'}`)
-  }
-  for (const observation of input.capabilities ?? []) {
-    const declared = new Set(observation.manifestCapabilities)
-    const available = new Set(observation.availableCapabilities)
-    for (const key of new Set([...declared, ...available])) {
-      if (declared.has(key) !== available.has(key)) differences.push(`provider '${observation.providerId}' capability '${key}' declaration mismatch`)
-    }
-  }
-  return { matches: differences.length === 0, differences }
-}
-
 /** The generic ledger's load cannot distinguish malformed or unreadable input from an empty source, so conversion reads the frozen source bytes strictly. */
 async function readLegacyBytes(path: string): Promise<Buffer> {
   try {
@@ -229,14 +180,6 @@ function verifyLegacyProjection(legacy: readonly SshWorkspaceRecord[], generic: 
     if (!legacy.some(source => source.id === record.id)) differences.push(`unknown generic SSH id '${record.id}'`)
   }
   return differences
-}
-
-/** WorkspaceLedger.findByAnchorSync() requires filesystem state, so shadow comparison resolves detached snapshots lexically. */
-function resolveDetachedAnchor(records: readonly { id: string; path: string }[], candidate: string): string | undefined {
-  return [...records]
-    .map(record => ({ ...record, normalized: normalizeAnchorPath(record.path) }))
-    .sort((left, right) => right.normalized.length - left.normalized.length)
-    .find(record => isPathUnderAnchor(record.normalized, candidate))?.id
 }
 
 /** WorkspaceLedger.snapshot() has no canonical digest, so stableRecordSet sorts records before canonical serialization. */

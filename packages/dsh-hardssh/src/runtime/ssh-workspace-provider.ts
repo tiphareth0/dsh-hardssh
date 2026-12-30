@@ -11,12 +11,12 @@
  * - `location.root` → the remote root directory
  * - `anchor.path` → the local anchor (session-visible)
  *
- * @module @tiphareth/dsh-hardssh/providers/ssh
+ * @module @tiphareth/dsh-hardssh/runtime/ssh-workspace-provider
  */
 
 import { posix } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { WORKSPACE_PROVIDER_API_VERSION } from '../../base/model.ts'
+import { WORKSPACE_PROVIDER_API_VERSION } from './workspace-model.ts'
 import type {
   WorkspaceCapabilityMap,
   WorkspaceConnection,
@@ -24,18 +24,18 @@ import type {
   WorkspaceProvider,
   WorkspaceProviderManifest,
   WorkspaceRecord,
-} from '../../base/model.ts'
+} from './workspace-model.ts'
 import type {
   WorkspaceFileSystem,
   WorkspaceProcessRuntime,
   WorkspaceSearchHit,
   WorkspaceSearchService,
-} from '../../base/capability.ts'
-import type { SshEngine } from '../../ssh/engine.ts'
-import type { WorkspaceState } from '../../protocol.ts'
-import { SshFileSystem } from '../../remote/remote-fs.ts'
-import { SshSubprocessRuntime } from '../../remote/remote-subprocess.ts'
-import { RemoteSearchService } from '../../remote-search.ts'
+} from './workspace-capabilities.ts'
+import type { SshEngine } from '../ssh/engine.ts'
+import type { WorkspaceState } from '../protocol.ts'
+import { SshFileSystem } from '../remote/remote-fs.ts'
+import { SshSubprocessRuntime } from '../remote/remote-subprocess.ts'
+import { RemoteSearchService } from '../remote-search.ts'
 
 /** The ssh provider manifest (provider API v2, no separate terminal capability — terminals live on `workspace.process`). */
 export const sshProviderManifest: WorkspaceProviderManifest = {

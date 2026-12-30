@@ -17,8 +17,8 @@ import type { HostStore } from './ssh/store.ts'
 import { NeedsPasswordError, type SshEngine } from './ssh/engine.ts'
 import { HostKeyMismatchError, HostKeyUnknownError } from './ssh/known-hosts.ts'
 import { isLoopbackRequest, queryParam, readJsonBody as readJsonBodyShared, writeJson } from './host-http.ts'
-import type { WorkspaceStoreView } from './backend.ts'
-import { BackendError, backendErrorStatus, sortWorkspaceEntries } from './backend.ts'
+import type { WorkspaceStoreView } from './runtime/workspace-projection.ts'
+import { BackendError, backendErrorStatus, sortWorkspaceEntries } from './runtime/workspace-projection.ts'
 import { WORKSPACE_API } from './protocol.ts'
 
 /** Cap on JSON request bodies (file writes carry content). */

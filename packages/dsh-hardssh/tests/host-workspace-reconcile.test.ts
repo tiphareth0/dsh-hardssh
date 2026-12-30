@@ -12,7 +12,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { reconcileHostWorkspacesOnStartup } from '../src/index.ts'
 import { reconcileHostWorkspaces } from '../src/routes.ts'
-import type { WorkspaceStoreView } from '../src/backend.ts'
+import type { WorkspaceStoreView } from '../src/runtime/workspace-projection.ts'
 import type { SshWorkspaceRecord } from '../src/protocol.ts'
 
 /** Minimal record source double (only list() is used). */

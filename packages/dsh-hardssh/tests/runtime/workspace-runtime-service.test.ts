@@ -5,7 +5,7 @@ import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { describe, expect, it, vi } from 'vitest'
 import type { WorkspaceCore } from '../../src/runtime/workspace-core.ts'
 import { WorkspaceRuntimeServiceImpl } from '../../src/runtime/service.ts'
-import type { WorkspaceRecord } from '../../src/base/model.ts'
+import type { WorkspaceRecord } from '../../src/runtime/workspace-model.ts'
 
 const anchor = '/workspace/ws-upper'
 const record: WorkspaceRecord = {

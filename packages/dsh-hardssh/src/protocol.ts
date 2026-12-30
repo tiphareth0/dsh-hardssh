@@ -27,42 +27,6 @@ export interface WorkspaceEntry {
   mtimeMs: number
 }
 
-/** Directory listing response. */
-export interface DirListing {
-  /** The listed absolute path. */
-  path: string
-  entries: WorkspaceEntry[]
-}
-
-/** File read response (text only; binary/oversize is rejected with an error). */
-export interface FileRead {
-  path: string
-  content: string
-  size: number
-  mtime: number
-}
-
-/** File write response (new mtime for the UI's conflict tracking). */
-export interface FileWriteResult {
-  mtime: number
-}
-
-/** One filename-search hit. */
-export interface SearchHit {
-  /** Absolute path. */
-  path: string
-  /** Path relative to the search root. */
-  rel: string
-  isDir: boolean
-}
-
-/** Filename-search response. */
-export interface SearchView {
-  query: string
-  hits: SearchHit[]
-  truncated: boolean
-}
-
 /** JSON error body used by every route. */
 export interface ApiErrorBody {
   error: string

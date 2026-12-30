@@ -1,8 +1,8 @@
 /** Focused provider registry event and disposer ownership tests. */
 
 import { describe, expect, it, vi } from 'vitest'
-import type { WorkspaceProvider } from '../../src/base/model.ts'
-import { ProviderRegistrationError, WorkspaceProviderRegistry } from '../../src/base/registry.ts'
+import type { WorkspaceProvider } from '../../src/runtime/workspace-model.ts'
+import { ProviderRegistrationError, WorkspaceProviderRegistry } from '../../src/runtime/workspace-registry.ts'
 
 /** Minimal provider fixture: the registry never opens or validates records. */
 function memoryProvider(version = '1'): WorkspaceProvider {

@@ -11,9 +11,9 @@ import type { Context } from '@deepseek-ai/cordis'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import type { LedgerListener, WorkspaceLedger as WorkspaceLedgerType } from '../base/ledger.ts'
-import { WorkspaceLedger } from '../base/ledger.ts'
-import { LedgerWorkspaceRouter } from '../base/ledger-router.ts'
+import type { LedgerListener, WorkspaceLedger as WorkspaceLedgerType } from './workspace-ledger.ts'
+import { WorkspaceLedger } from './workspace-ledger.ts'
+import { LedgerWorkspaceRouter } from './workspace-connection-manager.ts'
 import type {
   WorkspaceConnection,
   WorkspaceCreateInput,
@@ -21,9 +21,9 @@ import type {
   WorkspaceProvider,
   WorkspaceRecord,
   WorkspaceUpdate,
-} from '../base/model.ts'
-import { WorkspaceProviderRegistry, type WorkspaceRegistry } from '../base/registry.ts'
-import { registerBuiltinProviders } from '../providers/index.ts'
+} from './workspace-model.ts'
+import { WorkspaceProviderRegistry, type WorkspaceRegistry } from './workspace-registry.ts'
+import { registerBuiltinProviders } from './builtin-providers.ts'
 import type { HostStoreView } from '../core.ts'
 import type { SshEngine } from '../ssh/engine.ts'
 import './dsh-capabilities.ts'

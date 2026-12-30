@@ -22,7 +22,7 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
-import { isInside, type WorkspaceStoreView } from './backend.ts'
+import { isInside, type WorkspaceStoreView } from './runtime/workspace-projection.ts'
 import type { SshWorkspaceRecord } from './protocol.ts'
 import type { ToolOpsResolver } from './workspace-tool-ops.ts'
 

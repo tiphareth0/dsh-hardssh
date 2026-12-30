@@ -12,7 +12,7 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { LocalFileSystem } from '@deepseek-ai/dsh-fs-local'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { isPathUnder, normalizeComparisonPath } from '../src/base/anchor-path.ts'
+import { isPathUnder, normalizeComparisonPath } from '../src/shared/path-utils.ts'
 import { SwitchFileSystem, type WorkspaceWorld } from '../src/switch/switch-fs.ts'
 import type { FileSystem } from '@deepseek-ai/dsh-fs'
 

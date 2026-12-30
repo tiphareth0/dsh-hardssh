@@ -4,9 +4,9 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { WorkspaceLedger } from '../../src/base/ledger.ts'
-import type { WorkspaceProvider } from '../../src/base/model.ts'
-import { WorkspaceProviderRegistry } from '../../src/base/registry.ts'
+import { WorkspaceLedger } from '../../src/runtime/workspace-ledger.ts'
+import type { WorkspaceProvider } from '../../src/runtime/workspace-model.ts'
+import { WorkspaceProviderRegistry } from '../../src/runtime/workspace-registry.ts'
 import { DefaultWorkspaceCore } from '../../src/runtime/workspace-core.ts'
 
 describe('DefaultWorkspaceCore', () => {

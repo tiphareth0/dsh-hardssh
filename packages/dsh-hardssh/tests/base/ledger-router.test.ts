@@ -9,12 +9,33 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { WorkspaceProviderRegistry } from '../../src/base/registry.ts'
-import { WorkspaceLedger } from '../../src/base/ledger.ts'
-import { LedgerWorkspaceRouter } from '../../src/base/ledger-router.ts'
-import { createLocalWorkspaceProvider } from '../../src/providers/local/provider.ts'
-import type { WorkspaceRecord } from '../../src/base/model.ts'
-import { WORKSPACE_PROVIDER_API_VERSION, type WorkspaceProvider } from '../../src/base/model.ts'
+import { WorkspaceProviderRegistry } from '../../src/runtime/workspace-registry.ts'
+import { WorkspaceLedger } from '../../src/runtime/workspace-ledger.ts'
+import { LedgerWorkspaceRouter } from '../../src/runtime/workspace-connection-manager.ts'
+import type { WorkspaceRecord } from '../../src/runtime/workspace-model.ts'
+import { WORKSPACE_PROVIDER_API_VERSION, type WorkspaceProvider } from '../../src/runtime/workspace-model.ts'
+
+function stubProvider(): WorkspaceProvider {
+  return {
+    manifest: {
+      id: 'local',
+      version: '1.0.0',
+      apiVersion: WORKSPACE_PROVIDER_API_VERSION,
+      displayName: 'Stub local',
+      capabilities: [],
+    },
+    validate() {},
+    async open(record) {
+      return {
+        workspaceId: record.id,
+        providerId: record.provider.id,
+        get: () => undefined,
+        status: () => 'ready',
+        close: async () => {},
+      }
+    },
+  }
+}
 
 function recordIn(dir: string, id: string): WorkspaceRecord {
   return {
@@ -34,7 +55,7 @@ function recordIn(dir: string, id: string): WorkspaceRecord {
       const dir = mkdtempSync(join(tmpdir(), 'router-degraded-'))
       const ledger = new WorkspaceLedger(join(dir, 'ledger.json'), join(dir, 'anchors'))
       const providers = new WorkspaceProviderRegistry()
-      providers.register(createLocalWorkspaceProvider())
+      providers.register(stubProvider())
       const flaky: WorkspaceProvider = {
         manifest: {
           id: 'flaky',
@@ -69,7 +90,7 @@ function recordIn(dir: string, id: string): WorkspaceRecord {
     const dir = mkdtempSync(join(tmpdir(), 'router-'))
     const ledger = new WorkspaceLedger(join(dir, 'ledger.json'), join(dir, 'anchors'))
     const providers = new WorkspaceProviderRegistry()
-    providers.register(createLocalWorkspaceProvider())
+    providers.register(stubProvider())
     await ledger.create(recordIn(dir, 'ws-1'))
 
     const router = new LedgerWorkspaceRouter(ledger, providers)
@@ -96,7 +117,7 @@ function recordIn(dir: string, id: string): WorkspaceRecord {
     const dir = mkdtempSync(join(tmpdir(), 'router-'))
     const ledger = new WorkspaceLedger(join(dir, 'ledger.json'), join(dir, 'anchors'))
     const providers = new WorkspaceProviderRegistry()
-    providers.register(createLocalWorkspaceProvider())
+    providers.register(stubProvider())
     const record = recordIn(dir, 'ws-2')
     await ledger.create(record)
     await ledger.load()

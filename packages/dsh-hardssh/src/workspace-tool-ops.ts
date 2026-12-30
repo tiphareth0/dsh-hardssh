@@ -10,8 +10,8 @@
  */
 
 import type { FileSystem } from '@deepseek-ai/dsh-fs'
-import type { WorkspaceSearchService } from './base/capability.ts'
-import { isInside, type WorkspaceStoreView } from './backend.ts'
+import type { WorkspaceSearchService } from './runtime/workspace-capabilities.ts'
+import { isInside, type WorkspaceStoreView } from './runtime/workspace-projection.ts'
 import type { SshWorkspaceRecord, WorkspaceEntry } from './protocol.ts'
 import type { WorkspaceCore } from './runtime/workspace-core.ts'
 

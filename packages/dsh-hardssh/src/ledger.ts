@@ -8,7 +8,7 @@
  * ledger file location (the one-time import source), the client DTO title
  * default, and the lexical anchor-containment helpers used by fs/subprocess
  * fail-closed gating. Record persistence itself is owned by the generic
- * `WorkspaceLedger` (`./base/ledger.ts`).
+ * `WorkspaceLedger` (`./runtime/workspace-ledger.ts`).
  *
  * @module dsh-hardssh/ledger
  */
@@ -59,4 +59,4 @@ export function defaultTitle(remoteRoot: string, alias: string): string {
  * seams, the store, and the client all compare anchors. Re-exported here so
  * existing `from './ledger.ts'` imports keep working.
  */
-export { isPathUnderAnchor, normalizeAnchorPath } from './base/ledger.ts'
+export { isPathUnderAnchor, normalizeAnchorPath } from './runtime/workspace-ledger.ts'

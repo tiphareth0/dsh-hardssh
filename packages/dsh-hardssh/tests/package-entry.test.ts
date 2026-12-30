@@ -1,11 +1,4 @@
-/**
- * C-02: the package advertises a reusable generic base, so the advertised
- * entry must be REAL — a build entry plus a package export — instead of
- * consumers reaching into `src/` (unstable layout, not guaranteed runnable).
- *
- * The assertions stay on the manifest/config text so they hold without a
- * build; the built artifact itself is verified by `pnpm exec tsdown`.
- */
+/** Public package entries after removing the retired ./base surface. */
 
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -25,12 +18,13 @@ function manifest(): PackageManifest {
   return JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8')) as PackageManifest
 }
 
-describe('public base entry (C-02)', () => {
-  it('exports ./base pointing at built JS and emitted types', () => {
-    const entry = manifest().exports['./base']
-    expect(entry).toBeDefined()
-    expect(entry?.default).toBe('./lib/base/index.js')
-    expect(entry?.types).toBe('./lib/types/base/index.d.ts')
+describe('public package entries', () => {
+  it('removed the retired ./base export and build artifact', () => {
+    const exports = manifest().exports
+    expect(exports['./base']).toBeUndefined()
+    expect(manifest().files).not.toContain('lib/base/*.js')
+    const config = readFileSync(join(packageRoot, 'tsdown.config.ts'), 'utf8')
+    expect(config).not.toContain("'src/base/index.ts'")
   })
 
   it('keeps the types-only ./workspace entry and the node/client entries', () => {
@@ -40,12 +34,13 @@ describe('public base entry (C-02)', () => {
     expect(exports['./client']?.default).toBe('./lib/client.js')
   })
 
-  it('ships the nested base artifact in the published files list', () => {
-    expect(manifest().files).toContain('lib/base/*.js')
-  })
-
-  it('declares src/base/index.ts as a real tsdown entry', () => {
+  it('publishes the runtime, MCP bridge, and exec-host bridge entries', () => {
+    const exports = manifest().exports
+    expect(exports['./runtime']?.default).toBe('./lib/sdk/index.js')
+    expect(exports['./mcp-bridge']?.default).toBe('./lib/mcp-bridge/index.js')
     const config = readFileSync(join(packageRoot, 'tsdown.config.ts'), 'utf8')
-    expect(config).toContain("'src/base/index.ts'")
+    expect(config).toContain("'src/sdk/index.ts'")
+    expect(config).toContain("'src/mcp-bridge/index.ts'")
+    expect(config).toContain("'src/exec-host-bridge/index.ts'")
   })
 })

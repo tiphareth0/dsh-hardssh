@@ -2,7 +2,6 @@
  * Provider contract suite — the SAME lifecycle + capability + fs assertions
  * run against three providers:
  * - an in-memory provider (pure Map, no disk / no network),
- * - the LOCAL provider (real Node fs, src/providers/local),
  * - the SSH provider over a fake engine (src/providers/ssh) with a cordis
  *   context, so its capabilities are the real remote/remote-fs SshFileSystem
  *   and remote/remote-subprocess SshSubprocessRuntime classes.
@@ -24,10 +23,9 @@ import type {
   WorkspaceConnection,
   WorkspaceProvider,
   WorkspaceRecord,
-} from '../../src/base/model.ts'
-import type { WorkspaceFileSystem } from '../../src/base/capability.ts'
-import { createLocalWorkspaceProvider } from '../../src/providers/local/provider.ts'
-import { createSshWorkspaceProvider } from '../../src/providers/ssh/provider.ts'
+} from '../../src/runtime/workspace-model.ts'
+import type { WorkspaceFileSystem } from '../../src/runtime/workspace-capabilities.ts'
+import { createSshWorkspaceProvider } from '../../src/runtime/ssh-workspace-provider.ts'
 import { canonicalPosix, FakeEngine, asSshEngine } from './fake-ssh-engine.ts'
 
 /** Minimal observable fs surface the shared assertions rely on. */
@@ -309,18 +307,6 @@ const cases: ContractCase[] = [
       await provider.validate(record)
       const connection = await provider.open(record, {})
       return { connection, fs: pathStyleFs(connection) }
-    },
-  },
-  {
-    name: 'local (cordis ctx)',
-    declared: ['workspace.fs', 'workspace.process'],
-    async open() {
-      const dir = mkdtempSync(join(tmpdir(), 'provider-contract-local-'))
-      const provider = createLocalWorkspaceProvider(new Context())
-      const record = localRecord(dir)
-      await provider.validate(record)
-      const connection = await provider.open(record, {})
-      return { connection, fs: dshFsDriver(connection) }
     },
   },
   {

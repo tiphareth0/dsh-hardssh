@@ -47,13 +47,6 @@ export type SearchBackend = 'rg' | 'find-grep' | 'sftp'
 /** Content pattern syntax (`fixed` = literal text, the historical default). */
 export type GrepSyntax = 'fixed' | 'regex'
 
-export interface RemoteNameSearch {
-  query: string
-  hits: RemoteNameHit[]
-  truncated: boolean
-  backend: SearchBackend
-}
-
 export interface RemoteGlobResult {
   hits: string[]
   truncated: boolean
@@ -66,8 +59,6 @@ export interface RemoteGrepResult {
   backend: SearchBackend
 }
 
-/** File-name search depth (matches the pre-existing backend budget). */
-const SEARCH_MAX_DEPTH = 4
 /** Glob search depth (matches the pre-existing glob-search budget). */
 const GLOB_MAX_DEPTH = 6
 /** Max hits returned by any search. */
@@ -89,11 +80,6 @@ const SFTP_GREP = {
   maxFileBytes: 1024 * 1024,
   maxTotalBytes: 8 * 1024 * 1024,
 } as const
-
-/** Strip control characters and cap the query length (wire hygiene). */
-function sanitizeSearchQuery(query: string): string {
-  return query.replace(/\0/g, '').replace(/[\r\n]/g, ' ').slice(0, 128)
-}
 
 /**
  * Trailer the wrapper appends after the (byte-capped) body: the REAL producer
@@ -193,11 +179,6 @@ function producerExitCode(wrapped: WrappedOutput, wrapperExitCode: number | null
   return fallback
 }
 
-/** Escape find `-iname` metacharacters so user input matches literally. */
-function escapeFindLiteral(value: string): string {
-  return value.replace(/[*?[\]\\]/g, '\\$&')
-}
-
 /** Parse NUL-delimited `type\0path\0...` records from `find -printf`. */
 function parseNameRecords(stdout: string): RemoteNameHit[] {
   const parts = stdout.split('\0')
@@ -255,45 +236,6 @@ export class RemoteSearchService {
     private readonly capabilities: (alias: string, signal?: AbortSignal) => Promise<RemoteCapabilities>,
   ) {
     this.sftp = new SftpSearchService(engine)
-  }
-
-  /** Literal file-name search under `root` (skips node_modules/.git). */
-  async searchNames(target: SearchTarget, query: string, signal?: AbortSignal): Promise<RemoteNameSearch> {
-    const literal = sanitizeSearchQuery(query)
-    if (literal === '') return { query, hits: [], truncated: false, backend: 'sftp' }
-    const capabilities = await this.probe(target.alias, signal)
-    if (!posixFindAvailable(capabilities)) {
-      const fallback = await this.sftp.searchNames(target.alias, target.root, literal, {
-        ...SFTP_WALK,
-        maxDepth: SEARCH_MAX_DEPTH,
-        maxHits: SEARCH_HIT_CAP,
-        ...(signal === undefined ? {} : { signal }),
-      })
-      return { query, hits: fallback.hits, truncated: fallback.truncated, backend: 'sftp' }
-    }
-
-    const pattern = escapeFindLiteral(literal)
-    const producer =
-      `find ${shellQuote(target.root)}`
-      + ` -maxdepth ${SEARCH_MAX_DEPTH}`
-      + ` -not -path ${shellQuote('*/node_modules/*')}`
-      + ` -not -path ${shellQuote('*/.git/*')}`
-      + ` -iname ${shellQuote(`*${pattern}*`)}`
-      + ` -printf '%y\\0%p\\0'`
-    const result = await this.run(target.alias, producer, OUTPUT_CAP_BYTES, signal)
-    // An empty body with a failing producer is a real failure (missing root,
-    // permission denied), never "success, no matches".
-    if (result.body === '' && result.exitCode !== 0) {
-      throw new Error(result.stderr.trim() !== '' ? result.stderr.trim() : `remote search failed with exit code ${result.exitCode}`)
-    }
-    const allHits = parseNameRecords(result.body)
-    const capped = Buffer.byteLength(result.body, 'utf8') >= OUTPUT_CAP_BYTES
-    return {
-      query,
-      hits: allHits.slice(0, SEARCH_HIT_CAP),
-      truncated: allHits.length > SEARCH_HIT_CAP || capped,
-      backend: 'find-grep',
-    }
   }
 
   /**

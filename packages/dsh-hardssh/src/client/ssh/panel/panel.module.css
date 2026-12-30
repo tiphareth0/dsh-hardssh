@@ -164,14 +164,6 @@
 
 /* --- toolbar / controls ------------------------------------------------------- */
 
-.toolbar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: none;
-  flex-wrap: wrap;
-}
-
 .controls {
   display: flex;
   align-items: center;
@@ -187,22 +179,6 @@
 
 .toolbarSpacer {
   flex: 1;
-}
-
-.search {
-  flex: 0 1 260px;
-  min-width: 120px;
-  padding: 6px 10px;
-  font-size: 13px;
-  color: var(--dsw-alias-label-primary);
-  background: var(--dsw-specific-input-major);
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 8px;
-  outline: none;
-}
-
-.search::placeholder {
-  color: var(--dsw-alias-label-tertiary);
 }
 
 /* --- tables ------------------------------------------------------------------- */
@@ -254,29 +230,6 @@
 
 .cellMuted {
   color: var(--dsw-alias-label-tertiary);
-}
-
-.actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  white-space: nowrap;
-}
-
-.inlineTest {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
-  color: var(--dsw-alias-label-secondary);
-}
-
-.inlineTest[data-status='ok'] {
-  color: var(--dsw-alias-state-success-primary);
-}
-
-.inlineTest[data-status='fail'] {
-  color: var(--dsw-alias-state-error-primary);
 }
 
 /* --- badges ------------------------------------------------------------------- */
@@ -385,22 +338,6 @@
 
 /* --- spinner / banners / states ------------------------------------------------ */
 
-.spinner {
-  display: inline-block;
-  width: 11px;
-  height: 11px;
-  flex: none;
-  border: 2px solid var(--dsw-alias-state-business-primary);
-  border-top-color: transparent;
-  border-radius: 50%;
-  animation: dshSshSpin 800ms linear infinite;
-  vertical-align: -1px;
-}
-
-@keyframes dshSshSpin {
-  to { transform: rotate(360deg); }
-}
-
 .banner {
   padding: 8px 12px;
   font-size: 12.5px;
@@ -427,13 +364,6 @@
 }
 
 .empty {
-  padding: 28px 12px;
-  text-align: center;
-  font-size: 12.5px;
-  color: var(--dsw-alias-label-tertiary);
-}
-
-.loading {
   padding: 28px 12px;
   text-align: center;
   font-size: 12.5px;
@@ -925,12 +855,6 @@
   flex-direction: column;
   gap: 8px;
   flex: none;
-}
-
-.clusterFilters {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-  gap: 10px;
 }
 
 .commandInput {

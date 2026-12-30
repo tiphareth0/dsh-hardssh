@@ -24,12 +24,10 @@
     "types": ["node"]
   },
   "include": [
-      "src/base/**/*.ts",
       "src/shared/**/*.ts",
       "src/sdk/**/*.ts",
       "src/mcp-bridge/**/*.ts",
       "src/exec-host-bridge/**/*.ts",
-    "src/providers/**/*.ts",
     "src/runtime/**/*.ts",
     "src/index.ts",
     "src/fs.ts",
@@ -41,7 +39,6 @@
     "src/subprocess-environment.ts",
     "src/terminal-diagnostic.ts",
     "src/ledger.ts",
-    "src/backend.ts",
     "src/shell.ts",
     "src/host-http.ts",
     "src/routes.ts",

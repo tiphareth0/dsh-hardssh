@@ -54,43 +54,6 @@ function serviceWith(fake: FakeEngine, capabilities: RemoteCapabilities = caps()
 }
 
 describe('RemoteSearchService (P1-11)', () => {
-  it('searchNames escapes find metacharacters and uses NUL output', async () => {
-    const fake = new FakeEngine()
-    fake.respond = { stdout: 'd\0/srv/app/src\0f\0/srv/app/a[b]*?.ts\0' }
-    const service = serviceWith(fake)
-    const result = await service.searchNames(target, 'a[b]*?.ts')
-    expect(fake.commands[0]).toContain('-iname')
-    expect(fake.commands[0]).toContain('\\*')
-    expect(fake.commands[0]).toContain('%y\\0%p\\0')
-    expect(result.hits).toEqual([
-      { path: '/srv/app/src', isDir: true },
-      { path: '/srv/app/a[b]*?.ts', isDir: false },
-    ])
-    expect(result.truncated).toBe(false)
-  })
-
-  it('searchNames caps at 200 hits and reports truncation only when more exist', async () => {
-    const fake = new FakeEngine()
-    const records: string[] = []
-    for (let i = 0; i < 201; i += 1) records.push('f', `/srv/app/f${i}.ts`)
-    fake.respond = { stdout: records.join('\0') + '\0' }
-    const service = serviceWith(fake)
-    const result = await service.searchNames(target, 'f')
-    expect(result.hits).toHaveLength(200)
-    expect(result.truncated).toBe(true)
-  })
-
-  it('exactly 200 hits is NOT truncation', async () => {
-    const fake = new FakeEngine()
-    const records: string[] = []
-    for (let i = 0; i < 200; i += 1) records.push('f', `/srv/app/f${i}.ts`)
-    fake.respond = { stdout: records.join('\0') + '\0' }
-    const service = serviceWith(fake)
-    const result = await service.searchNames(target, 'f')
-    expect(result.hits).toHaveLength(200)
-    expect(result.truncated).toBe(false)
-  })
-
   it('glob matches locally so `**` patterns reach depth-1 hits', async () => {
     const fake = new FakeEngine()
     fake.respond = { stdout: 'f\0/srv/app/a.ts\0f\0/srv/app/src/b.ts\0f\0/srv/app/src/b.js\0d\0/srv/app/src\0' }
@@ -178,7 +141,7 @@ describe('RemoteSearchService producer status (P1-5)', () => {
     const fake = new WrappingEngine()
     fake.respond = { stdout: wrapped('', 1, "find: '/srv/gone': No such file or directory") }
     const service = serviceWith(fake)
-    await expect(service.searchNames(target, 'x')).rejects.toThrow("find: '/srv/gone': No such file or directory")
+    await expect(service.glob(target, '**/*.ts')).rejects.toThrow("find: '/srv/gone': No such file or directory")
   })
 
   it('fails the same way for glob and surfaces permission errors', async () => {
@@ -188,12 +151,12 @@ describe('RemoteSearchService producer status (P1-5)', () => {
     await expect(service.glob(target, '**/*.ts')).rejects.toThrow('Permission denied')
   })
 
-  it('still returns hits a partially failing find produced', async () => {
+  it('still returns hits a partially failing find produced for glob', async () => {
     const fake = new WrappingEngine()
     fake.respond = { stdout: wrapped('f\0/srv/app/a.ts\0', 1, 'find: permission denied on subdir') }
     const service = serviceWith(fake)
-    const result = await service.searchNames(target, 'a')
-    expect(result.hits).toEqual([{ path: '/srv/app/a.ts', isDir: false }])
+    const result = await service.glob(target, '**/*.ts')
+    expect(result.hits).toEqual(['/srv/app/a.ts'])
   })
 
   it('grep keeps exit 1 as "no matches" but fails on exit 2', async () => {
@@ -221,7 +184,7 @@ describe('RemoteSearchService producer status (P1-5)', () => {
     // "success, no matches" bug for precisely the timed-out case.
     const fake = new WrappingEngine()
     fake.respond = { stdout: '' }
-    await expect(serviceWith(fake).searchNames(target, 'x'))
+    await expect(serviceWith(fake).glob(target, '**/*.ts'))
       .rejects.toThrow(/did not report a result status/)
   })
 

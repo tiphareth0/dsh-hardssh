@@ -12,11 +12,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
-import type { WorkspaceCapabilityMap, WorkspaceRecord } from '../../src/base/model.ts'
-import type { WorkspaceSearchService } from '../../src/base/capability.ts'
+import type { WorkspaceCapabilityMap, WorkspaceRecord } from '../../src/runtime/workspace-model.ts'
+import type { WorkspaceSearchService } from '../../src/runtime/workspace-capabilities.ts'
 import { SshFileSystem } from '../../src/remote/remote-fs.ts'
 import { SshSubprocessRuntime } from '../../src/remote/remote-subprocess.ts'
-import { createSshWorkspaceProvider, joinRemoteRoot, SshWorkspaceSearch } from '../../src/providers/ssh/provider.ts'
+import { createSshWorkspaceProvider, joinRemoteRoot, SshWorkspaceSearch } from '../../src/runtime/ssh-workspace-provider.ts'
 import { FakeEngine, asSshEngine } from './fake-ssh-engine.ts'
 
 function sshRecord(id = 'ssh-ws-1', root = '/srv/app'): WorkspaceRecord {

@@ -24,7 +24,7 @@ import { anchorRoot, isPathUnderAnchor } from './ledger.ts'
 import { vaultDirectory, legacyVaultPath } from './ssh/vault.ts'
 import { SwitchFileSystem, type WorkspaceWorld } from './switch/switch-fs.ts'
 import type { WorkspaceCore } from './runtime/workspace-core.ts'
-import type { WorkspaceRecord } from './base/model.ts'
+import type { WorkspaceRecord } from './runtime/workspace-model.ts'
 import { bindHardsshHealthFeature } from './runtime/health.ts'
 
 /** Stable cordis plugin name. */

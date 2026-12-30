@@ -10,7 +10,7 @@ import {
   decodeLegacySshKey,
   decodeWfsKey,
   encodeRoute,
-} from '../../src/base/namespace.ts'
+} from '../../src/runtime/workspace-namespace.ts'
 
 describe('wfs:// namespace codec', () => {
   it('round-trips a route through encode/decode', () => {

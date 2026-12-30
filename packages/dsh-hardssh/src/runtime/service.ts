@@ -15,7 +15,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { posix, resolve as resolveLocalPath } from 'node:path'
 import type { WorkspaceCore } from './workspace-core.ts'
 import type { SshEngine } from '../ssh/engine.ts'
-import type { WorkspaceRecord } from '../base/model.ts'
+import type { WorkspaceRecord } from './workspace-model.ts'
 import {
   isPathUnderAnchor,
   normalizeComparisonPath,

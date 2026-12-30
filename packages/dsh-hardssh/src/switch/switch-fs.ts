@@ -37,7 +37,7 @@ import type { PatchHunk } from '@deepseek-ai/dsh-fs-patch'
 import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import type { Context } from '@deepseek-ai/cordis'
 import { translateAnchorPath } from './anchor-path.ts'
-import { isPathUnder } from '../base/anchor-path.ts'
+import { isPathUnder } from '../shared/path-utils.ts'
 import { currentAmbientWorkspaceId } from '../runtime/call-context.ts'
 
 /** Key namespace: 'ssh:<recordId>:' (legacy) or 'wfs://<id>/' (current)

@@ -62,7 +62,7 @@ export interface SshCapabilityDeps {
   /** SSH-bound workspace record source (host-delete reference guard). The
    *  legacy ledger in legacy mode, the generic WorkspaceCore-backed projection
    *  store in the default generic mode. */
-  ledger?: import('../backend.ts').WorkspaceStoreView
+  ledger?: import('../runtime/workspace-projection.ts').WorkspaceStoreView
   /** Compatibility/degradation registry served by `/api/dsh-ssh/health`. */
   health?: import('../runtime/health.ts').HardsshHealthRegistry
   /** Top-level plugin config fallback for the SSH surfaces (DSH 0.4+ SettingsForms). */

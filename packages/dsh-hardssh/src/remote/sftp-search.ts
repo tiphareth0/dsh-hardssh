@@ -51,11 +51,6 @@ export interface SftpGlobLimits extends SftpSearchLimits {
   filesOnly?: boolean
 }
 
-export interface SftpNameHit {
-  path: string
-  isDir: boolean
-}
-
 /** What a walk reports back to a caller. */
 interface WalkOutcome {
   truncated: boolean
@@ -103,23 +98,6 @@ async function mapWithConcurrency<T, R>(items: readonly T[], limit: number, task
  */
 export class SftpSearchService {
   constructor(private readonly engine: SshEngine) {}
-
-  /** Case-insensitive substring match on the entry name. */
-  async searchNames(alias: string, root: string, query: string, limits: SftpSearchLimits & { maxHits: number }): Promise<{ hits: SftpNameHit[]; truncated: boolean }> {
-    const needle = query.toLowerCase()
-    const hits: SftpNameHit[] = []
-    let capped = false
-    const outcome = await this.walk(alias, root, limits, (absPath, entry) => {
-      if (!entry.name.toLowerCase().includes(needle)) return undefined
-      hits.push({ path: absPath, isDir: entry.type === 'dir' })
-      if (hits.length >= limits.maxHits) {
-        capped = true
-        return false
-      }
-      return undefined
-    })
-    return { hits, truncated: capped || outcome.truncated }
-  }
 
   /** Glob match on the root-relative path; directories only when not `filesOnly`. */
   async glob(alias: string, root: string, pattern: string, limits: SftpGlobLimits): Promise<{ hits: string[]; truncated: boolean }> {

@@ -1,11 +1,11 @@
 /** Ledger-backed routing, readiness, single-flight opening, and connection ownership. */
 
-import type { LedgerChange, WorkspaceLedger } from './ledger.ts'
-import { isPathUnderAnchor, normalizeAnchorPath } from './ledger.ts'
-import type { WorkspaceConnection, WorkspaceId, WorkspaceRecord } from './model.ts'
-import { defaultNamespaceCodec, type WorkspaceNamespaceCodec, type WorkspaceRoute } from './namespace.ts'
-import type { ProviderChange, WorkspaceProviderRegistry } from './registry.ts'
-import type { WorkspaceResolution, WorkspaceRouter } from './router.ts'
+import type { LedgerChange, WorkspaceLedger } from './workspace-ledger.ts'
+import { isPathUnderAnchor, normalizeAnchorPath } from './workspace-ledger.ts'
+import type { WorkspaceConnection, WorkspaceId, WorkspaceRecord } from './workspace-model.ts'
+import { defaultNamespaceCodec, type WorkspaceNamespaceCodec, type WorkspaceRoute } from './workspace-namespace.ts'
+import type { ProviderChange, WorkspaceProviderRegistry } from './workspace-registry.ts'
+import type { WorkspaceResolution, WorkspaceRouter } from './workspace-router-types.ts'
 
 /** Router configuration that remains independent of any concrete provider. */
 export interface LedgerRouterOptions {

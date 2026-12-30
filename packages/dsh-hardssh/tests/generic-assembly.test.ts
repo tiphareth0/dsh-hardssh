@@ -16,18 +16,17 @@ import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { FileSystem } from '@deepseek-ai/dsh-fs'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
-import { WorkspaceLedger } from '../src/base/ledger.ts'
-import { WorkspaceProviderRegistry } from '../src/base/registry.ts'
+import { WorkspaceLedger } from '../src/runtime/workspace-ledger.ts'
+import { WorkspaceProviderRegistry } from '../src/runtime/workspace-registry.ts'
 import { DefaultWorkspaceCore, type WorkspaceCore } from '../src/runtime/workspace-core.ts'
-import type { WorkspaceRecord } from '../src/base/model.ts'
+import type { WorkspaceRecord } from '../src/runtime/workspace-model.ts'
 import { legacySshRecordToWorkspaceRecord } from '../src/runtime/workspace-migration.ts'
-import { createSshWorkspaceProvider } from '../src/providers/ssh/provider.ts'
-import { createLocalWorkspaceProvider, RootedLocalFileSystem, RootedLocalSubprocessRuntime } from '../src/providers/local/provider.ts'
+import { createSshWorkspaceProvider } from '../src/runtime/ssh-workspace-provider.ts'
 import { WFS_NAMESPACE_MARKER, SwitchFileSystem } from '../src/switch/switch-fs.ts'
 import { SwitchSubprocessRuntime } from '../src/switch/switch-subprocess.ts'
 import { anchorWorldFor, genericFsWorldFor, genericFsWorldForNamespace } from '../src/fs.ts'
 import { genericRemoteCwdFor, genericSubprocessFor } from '../src/subprocess.ts'
-import { GenericWorkspaceStore } from '../src/backend.ts'
+import { GenericWorkspaceStore } from '../src/runtime/workspace-projection.ts'
 import { bootstrapGenericWorkspaceCore } from '../src/index.ts'
 import { FakeEngine, asSshEngine } from './providers/fake-ssh-engine.ts'
 import type { SshWorkspaceRecord } from '../src/protocol.ts'
@@ -496,45 +495,6 @@ describe('production-shaped anchor routing (D-01)', () => {
     await expect(facade.lstat('old.txt', { cwd: staleCwd })).rejects.toThrow(/no registered workspace owns it/)
 
     await generic.core.closeAll()
-  })
-})
-
-describe('local provider v2 generic seam', () => {
-  it('routes local records through official rooted fs/process capabilities without provider-id branching', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'generic-local-v2-'))
-    const ledgerPath = join(dir, 'index.json')
-    const record = {
-      schemaVersion: 1,
-      id: 'local-v2',
-      title: 'local v2',
-      provider: { id: 'local' },
-      location: { kind: 'native', root: dir },
-      anchor: { path: dir, mode: 'existing' as const },
-      createdAt: '2025-01-01T00:00:00.000Z',
-      updatedAt: '2025-01-01T00:00:00.000Z',
-    }
-    writeFileSync(ledgerPath, JSON.stringify([record]), 'utf8')
-
-    const providers = new WorkspaceProviderRegistry()
-    providers.register(createLocalWorkspaceProvider(new Context()))
-    const core = new DefaultWorkspaceCore(new WorkspaceLedger(ledgerPath), providers)
-    await core.initialize()
-
-    const world = genericFsWorldFor(core, join(dir, 'child'), [])
-    expect(world?.backend).toBeInstanceOf(RootedLocalFileSystem)
-    expect(genericFsWorldForNamespace(core, `${WFS_NAMESPACE_MARKER}local-v2/`)?.backend).toBe(world?.backend)
-    await expect((world!.backend as RootedLocalFileSystem).resolve('../outside')).rejects.toThrow('workspace.local-outside-root')
-
-    const runtime = genericSubprocessFor(core, dir, [])
-    expect(runtime).toBeInstanceOf(RootedLocalSubprocessRuntime)
-    expect(() => (runtime as unknown as RootedLocalSubprocessRuntime).spawn({
-      argv: [process.execPath, '-e', ''],
-      cwd: join(dir, '..'),
-      stdio: { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' },
-      graceMs: 100,
-    })).toThrow('workspace.local-outside-root')
-
-    await core.closeAll()
   })
 })
 

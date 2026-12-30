@@ -10,8 +10,6 @@ export const NS = 'dsh-hardssh'
 
 /** The zh dictionary (the key union source). */
 export const zh = {
-  'manager.label': 'SSH 工作区',
-  'manager.tooltip': '管理 SSH 工作区：绑定服务器目录，绑定后的会话在远程操作，其余会话在本机',
   'manager.title': 'SSH 工作区管理',
   'panel.workspaces': 'SSH 工作区',
   'ops.tab': 'SSH',
@@ -52,15 +50,6 @@ export const zh = {
   'create.needTitle': '请填写工作区名称',
   'create.needConnect': '多次交互后仍未连接成功，请检查服务器或在 SSH 面板中重试',
       'host.add': '添加服务器…',
-  'host.save': '保存服务器',
-  'host.needFields': '别名、主机、用户名为必填项',
-  'host.needPassword': '密码为必填项（当前仅支持密码认证）',
-  'dialog.alias': '别名',
-  'dialog.host': '主机',
-  'dialog.port': '端口',
-  'dialog.user': '用户名',
-  'dialog.password': '密码',
-  'dialog.passwordHint': '可留空——首次连接或浏览目录时再输入',
       'flow.local': '本地工作区…',
   'flow.ssh': 'SSH 工作区…',
   'flow.useThisDir': '使用此目录',
@@ -70,7 +59,6 @@ export const zh = {
   'flow.relativePath': '只能选择绝对路径目录',
   'flow.emptyPath': '没有选择目录',
   'panel.loading': '加载中…',
-  'gate.failed': '连接 SSH 服务器 {alias} 失败',
   'gate.retryLimit': '多次交互后仍未连上，请稍后重试或在 SSH 面板检查服务器',
               }
 
@@ -79,8 +67,6 @@ export type WorkspaceKey = keyof typeof zh
 
 /** The en dictionary (same key set). */
 export const en: Record<WorkspaceKey, string> = {
-  'manager.label': 'SSH workspaces',
-  'manager.tooltip': 'Manage SSH workspaces: bind a server directory — sessions in a bound workspace operate remotely, all others stay local',
   'manager.title': 'SSH Workspaces',
   'panel.workspaces': 'SSH workspaces',
   'ops.tab': 'SSH',
@@ -121,15 +107,6 @@ export const en: Record<WorkspaceKey, string> = {
   'create.needTitle': 'Give the workspace a name',
   'create.needConnect': 'Still not connected after several attempts — check the server or retry in the SSH panel',
       'host.add': 'Add server…',
-  'host.save': 'Save server',
-  'host.needFields': 'Alias, host and user are required',
-  'host.needPassword': 'Password is required (password auth only for now)',
-  'dialog.alias': 'Alias',
-  'dialog.host': 'Host',
-  'dialog.port': 'Port',
-  'dialog.user': 'User',
-  'dialog.password': 'Password',
-  'dialog.passwordHint': 'Optional — enter when first connecting or browsing',
       'flow.local': 'Local workspace…',
   'flow.ssh': 'SSH workspace…',
   'flow.useThisDir': 'Use this directory',
@@ -139,7 +116,6 @@ export const en: Record<WorkspaceKey, string> = {
   'flow.relativePath': 'Pick an absolute directory path',
   'flow.emptyPath': 'No directory was selected',
   'panel.loading': 'Loading…',
-  'gate.failed': 'Failed to connect SSH server {alias}',
   'gate.retryLimit': 'Still not connected after several attempts — retry later or check the server in the SSH panel',
               }
 

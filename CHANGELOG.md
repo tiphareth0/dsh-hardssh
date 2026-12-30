@@ -2,7 +2,7 @@
 
 > 自 v0.1.2 起开始记录；更早的迭代版本见 Git 提交历史。
 
-## v0.3.0-alpha — 2026-12-30
+## v0.3.0-alpha — 2026-12-31（2026-12-30 初版）
 
 ### 兼容性
 
@@ -13,8 +13,8 @@
 
 - **M2 瘦身与 A 类插件 0 修改闭环**：新增共享无 Node 依赖的 `src/shared/path-utils.ts`；新增 `src/runtime/{types,service,workspace-store,call-context,ambient-hooks}.ts`，以 Cordis 服务 `ctx.workspaceRuntime` 提供统一 `WorkspaceTarget`（fs/subprocess/fsPromises/childProcess/transfer/network/状态订阅），且不向第三方暴露 Vault、凭据或 SshEngine。`SwitchSubprocessRuntime` 支持本地解析命令到远端裸命令还原、远端解析结果、ambient 远端回退、argv/env 锚点翻译（脚本 `-c` 不误改）；`SwitchFileSystem` 支持 ambient 路由与 sandboxPolicy 远端坐标翻译，`SshFileSystem` 强制 read-only/workspace-write 校验、自适应轮询 watch 与短 TTL SFTP 元数据缓存；新增可配置远端环境初始化（`envInitMode`/`envInitScript`/`pathPrepend`、`refreshRemoteEnvironment`）。宿主配置/连接池增加连接状态订阅，非幂等写断连结果不明返回 `REMOTE_DISCONNECTED_OUTCOME_UNKNOWN`。
 - **M3 公共 SDK 与 MCP over SSH**：新增 `src/sdk/`（fsPromises 10 方法 + errno 映射、childProcess spawn/execFile、StagingManager 哈希暂存/版本校验回写/LRU 清理、引用计数 PortForwardManager）与 `src/mcp-bridge/`（stdio Transport、带随机 Bearer token 的环回 WebSocket 桥、descriptor `0600`、`dsh-hardssh-mcp-bridge` CLI）；主插件自动启动并在卸载时关闭桥接服务；新增 `./runtime` 与 `./mcp-bridge` 导出。受 DSH `FileSystem` 契约限制，fsPromises 的递归 rm 无法删除符号链接或空目录本身，mkdir 使用临时 marker 文件实现，已在文档中标注。
-- **M4 Plane 1 `ctx.execHosts` 桥接**：新增 `src/exec-host-bridge/`（动态解析 daemon banner/SHA-256、基于 ssh2 的 `ExecHostTransport` open/copy、Node 版本探测、无 Node 返回 `EXEC_HOST_SSH_NODE_NOT_FOUND`、`agent/created` 绑定与失败不阻断回落 Plane 2、冲突检测、健康状态 `execHostBridge`）；插件配置新增 `execHostBridge: 'auto' | 'off'`。官方 exec-host 实验包（`dsh-exec-host` / `dsh-exec-host-policy` / `dsh-fs-exec-host` / `dsh-exec-host-ssh` / `dsh-exec-host-ssh-config` / `dsh-client-ui-exec-host`）已作为精确 `0.4.0-rc.2` `devDependencies` 安装（仅开发测试使用，不随包发布给用户，也不写入 peerDependencies）。新增真实官方 daemon + `ExecHostRegistry` + `ExecHostFiles` 端到端测试；官方 daemon 的 Node 要求为 `^24.22.3 || >=26.13.1`，本机开发/测试 Node 已升级至 v26.15.1，真实协议测试不再使用 `nodeRange` 覆盖；另以模拟 v24.19.0 验证了不支持 Node 时正确返回 `EXEC_HOST_SSH_NODE_NOT_FOUND`。官方 `dsh-exec-host-policy` 的真实会话绑定仍由假策略覆盖。
-- **清理与兼容边界**：删除 `src/ssh/ssh-config-write.ts`、`src/client/migrate.ts` 及对应孤测，删除未使用的 `mobileBundle()`；`src/base/**`、`src/providers/local/`、`src/backend.ts` 暂作为兼容层保留（现有测试与内部装配仍引用），God File 拆分、客户端 i18n 合并与共享 connection-status store 尚未完成。当前完整套件：105 个测试文件 / 931 通过 / 4 跳过。
+- **M4 Plane 1 `ctx.execHosts` 桥接**：新增 `src/exec-host-bridge/`（动态解析 daemon banner/SHA-256、基于 ssh2 的 `ExecHostTransport` open/copy、Node 版本探测、无 Node 返回 `EXEC_HOST_SSH_NODE_NOT_FOUND`、`agent/created` 绑定与失败不阻断回落 Plane 2、冲突检测、健康状态 `execHostBridge`）；插件配置新增 `execHostBridge: 'auto' | 'off'`。官方 exec-host 实验包（`dsh-exec-host` / `dsh-exec-host-policy` / `dsh-fs-exec-host` / `dsh-exec-host-ssh` / `dsh-exec-host-ssh-config` / `dsh-client-ui-exec-host`）已作为精确 `0.4.0-rc.2` `devDependencies` 安装（仅开发测试使用，不随包发布给用户，也不写入 peerDependencies）；新增 `@deepseek-ai/dsh-session-data@0.4.0-rc.2` devDependency 满足官方 session-store peer。新增真实官方 daemon + `ExecHostRegistry` + `ExecHostFiles` 端到端测试，以及真实 `ExecHostPolicyService` 经 `agent/created` 自动绑定与失败回滚测试；官方 daemon 的 Node 要求为 `^24.22.3 || >=26.13.1`，本机开发/测试 Node 已升级至 v26.15.1，真实协议测试不再使用 `nodeRange` 覆盖；另以模拟 v24.19.0 验证了不支持 Node 时正确返回 `EXEC_HOST_SSH_NODE_NOT_FOUND`。
+- **结构拆分与客户端统一**：删除 `src/base/**`、`src/providers/local/**`、`src/backend.ts` 与 `./base` 导出，必要账本/模型/注册表/连接管理及 SSH provider 迁入 `src/runtime/`；`connection/manager.ts` 拆为 `types/auth/dial/exec/manager`，`ssh/routes.ts` 拆为 `routes/*`，`sftp/service.ts` 拆为 `channel/ops/cache/facade`，`directory-flow` 抽出复用 `HostFormDialog` 的 `AddHostDialog`。客户端新增 `i18n.ts`（`{name}` 占位符 + `ctx.locale` 响应式重绘）与共享 `connection-status-store.ts`（单一 3s 轮询）；清理未使用 locale key、CSS 类、protocol 类型、`searchNames()` 与 `compareWorkspaceShadow()`。当前完整套件：105 个测试文件 / 911 通过 / 4 跳过。
 
 ### 后端修复与加固
 

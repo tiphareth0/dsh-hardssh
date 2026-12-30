@@ -18,7 +18,7 @@ import { anchorRoot, isPathUnderAnchor } from './ledger.ts'
 import { SwitchSubprocessRuntime } from './switch/switch-subprocess.ts'
 import { translateAnchorPath } from './switch/anchor-path.ts'
 import type { WorkspaceCore } from './runtime/workspace-core.ts'
-import type { WorkspaceRecord } from './base/model.ts'
+import type { WorkspaceRecord } from './runtime/workspace-model.ts'
 import { bindHardsshHealthFeature } from './runtime/health.ts'
 
 /** Stable cordis plugin name. */
